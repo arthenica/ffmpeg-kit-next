@@ -624,7 +624,8 @@ static void avutil_log_format_line(void *avcl, int level, const char *fmt, va_li
 
 static void avutil_log_sanitize(char *line) {
     while (*line) {
-        if (*line < 0x08 || (*line > 0x0D && *line < 0x20))
+        const unsigned char c = static_cast<unsigned char>(*line);
+        if (c < 0x08 || (c > 0x0D && c < 0x20))
             *line = '?';
         line++;
     }
