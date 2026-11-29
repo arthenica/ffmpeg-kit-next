@@ -499,13 +499,25 @@ class FFmpegKitFlutterWeb extends FFmpegKitPlatform {
           .from(ffprobeJsonOutput.toJS)
           .toDart));
 
+  // The JS package rejects with its own parser message; like the native
+  // plugins, this reports every rejection as PARSE_FAILED.
   @override
   Future<Map<dynamic, dynamic>?> mediaInformationJsonParserFromWithError(
           String ffprobeJsonOutput) =>
-      _run((m) async => mediaInformationToMap(await m
-          .mediaInformationJsonParser
-          .fromWithError(ffprobeJsonOutput.toJS)
-          .toDart));
+      _run((m) async {
+        final MediaInformationJs parsed;
+        try {
+          parsed = await m.mediaInformationJsonParser
+              .fromWithError(ffprobeJsonOutput.toJS)
+              .toDart;
+        } catch (e) {
+          if (e is Exception || e is Error) rethrow;
+          throw PlatformException(
+              code: 'PARSE_FAILED',
+              message: 'Parsing MediaInformation failed with JSON error.');
+        }
+        return mediaInformationToMap(parsed);
+      });
 
   @override
   Future<Map<dynamic, dynamic>?> mediaInformationSessionGetMediaInformation(
@@ -544,11 +556,29 @@ class FFmpegKitFlutterWeb extends FFmpegKitPlatform {
     return io;
   }
 
-  Future<void> _close(String url, String kind) =>
-      _run((m) async {
-        await _ioFor(url, kind).close().toDart;
-        _io.remove(url);
+  // Like the native plugins, closing a URL that is already closed, or that
+  // this plugin does not know, does nothing and succeeds.
+  Future<void> _close(String url) => _run((m) async {
+        final io = _io.remove(url);
+        if (io != null) await io.close().toDart;
       });
+
+  /// How long a stream read or write may wait: null for a null or negative
+  /// timeoutMs (no limit), as on the native plugins.
+  static Duration? _streamTimeout(int? timeoutMs) =>
+      timeoutMs == null || timeoutMs < 0
+          ? null
+          : Duration(milliseconds: timeoutMs);
+
+  /// Waits one poll step, or less when the deadline is nearer.
+  static Future<void> _streamPoll(DateTime? deadline) {
+    var step = _streamPollInterval;
+    if (deadline != null) {
+      final remaining = deadline.difference(DateTime.now());
+      if (remaining < step) step = remaining;
+    }
+    return Future<void>.delayed(step);
+  }
 
   @override
   Future<String?> inputBufferFromByteArray(
@@ -558,7 +588,7 @@ class FFmpegKitFlutterWeb extends FFmpegKitPlatform {
           .toDart));
 
   @override
-  Future<void> inputBufferClose(String url) => _close(url, 'Input buffer');
+  Future<void> inputBufferClose(String url) => _close(url);
 
   @override
   Future<String?> outputBufferCreate(
@@ -577,7 +607,7 @@ class FFmpegKitFlutterWeb extends FFmpegKitPlatform {
       (await _ioFor(url, 'Output buffer').toByteArray().toDart).toDart);
 
   @override
-  Future<void> outputBufferClose(String url) => _close(url, 'Output buffer');
+  Future<void> outputBufferClose(String url) => _close(url);
 
   @override
   Future<String?> streamInputCreate(String? extension, int? capacity) =>
@@ -586,29 +616,41 @@ class FFmpegKitFlutterWeb extends FFmpegKitPlatform {
           .toDart));
 
   // The JS write never blocks; like the native plugins, this waits up to
-  // timeoutMs (without a timeout: until room) for the stream to take bytes.
+  // timeoutMs (without a timeout or with a negative one: until room; with 0:
+  // not at all) for the stream to take bytes. A write the JS package rejects,
+  // for example one woken by shutdown, fails with STREAM_INPUT_WRITE_FAILED
+  // and the JS error's message, as on the native plugins.
   @override
   Future<int?> streamInputWrite(String url, Uint8List data, int? timeoutMs) =>
       _run((m) async {
         final input = _ioFor(url, 'Stream input');
-        final deadline = timeoutMs == null
-            ? null
-            : DateTime.now().add(Duration(milliseconds: timeoutMs));
+        final timeout = _streamTimeout(timeoutMs);
+        final deadline = timeout == null ? null : DateTime.now().add(timeout);
         final bytes = data.toJS;
         while (true) {
-          final accepted = (await input.write(bytes).toDart).toDartInt;
+          final int accepted;
+          try {
+            accepted = (await input.write(bytes).toDart).toDartInt;
+          } catch (e) {
+            if (e is Exception || e is Error) rethrow;
+            throw PlatformException(
+                code: 'STREAM_INPUT_WRITE_FAILED',
+                message: toPlatformException(e).message);
+          }
           if (accepted > 0 || data.isEmpty) return accepted;
           if (deadline != null && !DateTime.now().isBefore(deadline)) return 0;
-          await Future<void>.delayed(_streamPollInterval);
+          await _streamPoll(deadline);
         }
       });
 
   @override
-  Future<void> streamInputCloseInput(String url) => _run(
-      (m) => _ioFor(url, 'Stream input').closeInput().toDart);
+  Future<void> streamInputCloseInput(String url) => _run((m) async {
+        final input = _io[url];
+        if (input != null) await input.closeInput().toDart;
+      });
 
   @override
-  Future<void> streamInputClose(String url) => _close(url, 'Stream input');
+  Future<void> streamInputClose(String url) => _close(url);
 
   @override
   Future<String?> streamOutputCreate(String? extension, int? capacity) =>
@@ -617,26 +659,40 @@ class FFmpegKitFlutterWeb extends FFmpegKitPlatform {
           .toDart));
 
   // The JS read answers null while no data is ready and an empty array at the
-  // end; this waits up to timeoutMs (without a timeout: until data or the end)
-  // and answers null on timeout, like the native plugins.
+  // end; this waits up to timeoutMs (without a timeout or with a negative one:
+  // until data or the end; with 0: not at all) and answers null on timeout,
+  // like the native plugins. A read the JS package rejects fails with
+  // STREAM_OUTPUT_READ_FAILED and the JS error's message, as on the native
+  // plugins. A read still waiting when another call closes the stream ends
+  // with an empty array (end of stream), as on the native plugins: close()
+  // removes the URL before the JS package releases the stream, so the check
+  // below runs before any further JS read.
   @override
   Future<Uint8List?> streamOutputRead(
           String url, int maxBytes, int? timeoutMs) =>
       _run((m) async {
         final output = _ioFor(url, 'Stream output');
-        final deadline = timeoutMs == null
-            ? null
-            : DateTime.now().add(Duration(milliseconds: timeoutMs));
+        final timeout = _streamTimeout(timeoutMs);
+        final deadline = timeout == null ? null : DateTime.now().add(timeout);
         while (true) {
-          final chunk = await output.read(maxBytes.toJS).toDart;
+          final JSUint8Array? chunk;
+          try {
+            chunk = await output.read(maxBytes.toJS).toDart;
+          } catch (e) {
+            if (e is Exception || e is Error) rethrow;
+            throw PlatformException(
+                code: 'STREAM_OUTPUT_READ_FAILED',
+                message: toPlatformException(e).message);
+          }
           if (chunk != null) return chunk.toDart;
           if (deadline != null && !DateTime.now().isBefore(deadline)) {
             return null;
           }
-          await Future<void>.delayed(_streamPollInterval);
+          await _streamPoll(deadline);
+          if (!_io.containsKey(url)) return Uint8List(0);
         }
       });
 
   @override
-  Future<void> streamOutputClose(String url) => _close(url, 'Stream output');
+  Future<void> streamOutputClose(String url) => _close(url);
 }
