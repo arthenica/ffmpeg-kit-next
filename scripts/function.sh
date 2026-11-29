@@ -2885,6 +2885,9 @@ downloaded_library_sources() {
 
   # DOWNLOAD FFMPEG SOURCE CODE FIRST
   if [[ $(download_library_source "ffmpeg") -ne 0 ]]; then
+    echo -e "failed"
+    print_ffmpeg_source_resolution_error
+    trap - EXIT
     exit 1
   fi
 
@@ -2955,6 +2958,50 @@ print_ffmpeg_source_mismatch_warning() {
 
   echo -e "\n(*) WARNING: Cached FFmpeg source mismatch: expected ${EXPECTED_SOURCE}; found ${ACTUAL_SOURCE} at ${LOCAL_PATH}. Run with --redownload-lib-ffmpeg to refresh the cached source.\n" >&2
   echo -e "WARNING: Cached FFmpeg source mismatch. Expected ${EXPECTED_SOURCE}; found ${ACTUAL_SOURCE} at ${LOCAL_PATH}. Run with --redownload-lib-ffmpeg to refresh the cached source.\n" 1>>"${BASEDIR}"/build.log 2>&1
+}
+
+#
+# 1. source type
+#
+get_ffmpeg_source_kind() {
+  case $1 in
+  TAG) echo "tag" ;;
+  COMMIT) echo "commit" ;;
+  *) echo "$1" ;;
+  esac
+}
+
+# THE SELECTED FFMPEG RELEASE COULD NOT BE DOWNLOADED. NO OTHER RELEASE IS TRIED
+print_ffmpeg_source_resolution_error() {
+  local SOURCE_REPO_URL=""
+  local SOURCE_ID=""
+  local SOURCE_KIND=""
+
+  SOURCE_REPO_URL=$(get_library_source "ffmpeg" 1)
+  SOURCE_ID=$(get_library_source "ffmpeg" 2)
+  SOURCE_KIND=$(get_ffmpeg_source_kind "$(get_library_source "ffmpeg" 3)")
+
+  echo -e "\n(*) FFmpeg source resolution failed: ${SOURCE_KIND} ${SOURCE_ID} could not be downloaded from ${SOURCE_REPO_URL}. The build does not fall back to another FFmpeg release. Check network access and that ${SOURCE_REPO_URL} provides ${SOURCE_KIND} ${SOURCE_ID}, then run the build again. See build.log for the git output.\n" >&2
+  echo -e "ERROR: FFmpeg source resolution failed: ${SOURCE_KIND} ${SOURCE_ID} could not be downloaded from ${SOURCE_REPO_URL}. The build does not fall back to another FFmpeg release.\n" 1>>"${BASEDIR}"/build.log 2>&1
+}
+
+#
+# 1. local source path
+# 2. source id
+# 3. source type
+#
+print_ffmpeg_source_identity() {
+  local LOCAL_PATH="$1"
+  local SOURCE_ID="$2"
+  local SOURCE_KIND=""
+  local ORIGIN=""
+  local RESOLVED_COMMIT=""
+
+  SOURCE_KIND=$(get_ffmpeg_source_kind "$3")
+  ORIGIN=$(git -C "${LOCAL_PATH}" config --get remote.origin.url 2>>"${BASEDIR}"/build.log)
+  RESOLVED_COMMIT=$(git -C "${LOCAL_PATH}" rev-parse HEAD 2>>"${BASEDIR}"/build.log)
+
+  echo -e "INFO: FFmpeg source: origin ${ORIGIN:-unknown}, ${SOURCE_KIND} ${SOURCE_ID}, resolved commit ${RESOLVED_COMMIT:-unknown}, at ${LOCAL_PATH}\n" 1>>"${BASEDIR}"/build.log 2>&1
 }
 
 #
@@ -3030,13 +3077,20 @@ validate_ffmpeg_source() {
   local LIB_LOCAL_PATH="${BASEDIR}/src/ffmpeg"
   local SOURCE_ID=""
   local SOURCE_TYPE=""
+  local RC=""
 
   echo -e "DEBUG: Validating FFmpeg source at ${LIB_LOCAL_PATH}\n" 1>>"${BASEDIR}"/build.log 2>&1
 
   SOURCE_ID=$(get_library_source "ffmpeg" 2)
   SOURCE_TYPE=$(get_library_source "ffmpeg" 3)
 
-  ffmpeg_source_matches_expected "${LIB_LOCAL_PATH}" "${SOURCE_ID}" "${SOURCE_TYPE}"
+  RC=$(ffmpeg_source_matches_expected "${LIB_LOCAL_PATH}" "${SOURCE_ID}" "${SOURCE_TYPE}")
+
+  if [[ ${RC} -eq 0 ]]; then
+    print_ffmpeg_source_identity "${LIB_LOCAL_PATH}" "${SOURCE_ID}" "${SOURCE_TYPE}"
+  fi
+
+  echo "${RC}"
 }
 
 #
