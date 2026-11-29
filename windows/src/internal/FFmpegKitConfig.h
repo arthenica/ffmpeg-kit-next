@@ -55,7 +55,7 @@ enum Signal {
 class FFmpegKitConfig {
   public:
     /** Global library version */
-    static constexpr const char *FFmpegKitVersion = "9.0.2";
+    static constexpr const char *FFmpegKitVersion = "9.1.0";
 
     /**
      * Prefix of named pipes created by ffmpeg-kit.

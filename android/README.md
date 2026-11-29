@@ -69,9 +69,9 @@ For example, a default `API Level 24` build produces:
 
 ```
 prebuilt/bundle-android-aar-24-maven/
-└── com/arthenica/ffmpeg-kit-next/9.0.2/
-    ├── ffmpeg-kit-next-9.0.2.aar
-    └── ffmpeg-kit-next-9.0.2.pom
+└── com/arthenica/ffmpeg-kit-next/9.1.0/
+    ├── ffmpeg-kit-next-9.1.0.aar
+    └── ffmpeg-kit-next-9.1.0.pom
 ```
 
 ### 3. Using
@@ -89,7 +89,7 @@ repositories {
 }
 
 dependencies {
-    implementation 'com.arthenica:ffmpeg-kit-next:9.0.2'
+    implementation 'com.arthenica:ffmpeg-kit-next:9.1.0'
 }
 ```
 

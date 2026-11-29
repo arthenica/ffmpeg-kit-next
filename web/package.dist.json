@@ -1,6 +1,6 @@
 {
   "name": "ffmpeg-kit-next-web",
-  "version": "9.0.2",
+  "version": "9.1.0",
   "description": "FFmpegKitNext bindings for the web (WebAssembly). Native-named FFmpegKit API over a web worker-hosted wasm module",
   "type": "module",
   "main": "dist/index.js",
