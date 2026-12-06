@@ -738,10 +738,11 @@ get_web_bundle_library_search_flags() {
 # awk exits 0 even when none of its patterns match, so a change in the format of
 # config.mak would make the rewrite a silent no-op. The rewritten file is therefore
 # checked by a second awk run (verify=1) before it replaces config.mak: the build
-# fails if there are no <lib>_FFLIBS lines, -lz is still listed, an archive appears
-# on more than one EXTRALIBS line, or an archive on a library's own line is not
-# wrapped for that library. Each problem is written to build.log, and config.mak
-# is left unchanged.
+# fails if there are no <lib>_FFLIBS lines, a library named by a <lib>_FFLIBS line
+# has no EXTRALIBS-<lib>= line (so it was never rewritten), -lz is still listed, an
+# archive appears on more than one EXTRALIBS line, or an archive on a library's own
+# line is not wrapped for that library. Each problem is written to build.log, and
+# config.mak is left unchanged.
 rewrite_web_ffmpeg_extralibs() {
   local CONFIG_FILE="$1"
   local REWRITTEN_CONFIG="${CONFIG_FILE}.dedup"
@@ -813,6 +814,8 @@ rewrite_web_ffmpeg_extralibs() {
       owner = substr(variable, length("EXTRALIBS-") + 1)
       value = substr($0, equals + 1)
       if (verify) {
+        # Only the exact "EXTRALIBS-<lib>=" form counts as the line of library <lib>.
+        if ($0 ~ /^EXTRALIBS-[a-z0-9]+=/) has_extralibs_line[owner] = 1
         verify_extralibs(value, variable, owner)
       } else if (!index($0, "$(if $(filter ")) {
         # Leave previously scoped lines intact on reruns.
@@ -825,6 +828,10 @@ rewrite_web_ffmpeg_extralibs() {
     END {
       if (verify) {
         if (!have_libraries) report("config.mak has no <lib>_FFLIBS lines")
+        # Without its EXTRALIBS-<lib>= line, a library was never rewritten above.
+        for (library in libraries) {
+          if (!(library in has_extralibs_line)) report("config.mak has no EXTRALIBS-" library "= line")
+        }
         exit failed
       }
     }
