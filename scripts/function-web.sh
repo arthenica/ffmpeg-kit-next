@@ -705,6 +705,141 @@ get_web_bundle_library_search_flags() {
   done
 }
 
+# FFmpeg appends -l<lib> once per detected codec, so e.g. -lvpx lands in
+# EXTRALIBS-avcodec four times (vp8/vp9 decoder+encoder). Native linkers ignore
+# the repeats (lazy archive inclusion), but the web build links FFmpeg libraries
+# as -sSIDE_MODULE, which whole-includes static archives, so a repeated -l<lib>
+# pulls the same objects multiple times -> duplicate symbols.
+#
+# Deduplicate the -l<archive> tokens GLOBALLY across all EXTRALIBS lines, keeping
+# each on the first line it appears. FFmpeg links each shared lib against the
+# combined EXTRALIBS of itself and its dependencies (FFEXTRALIBS), so a token in
+# both EXTRALIBS-avcodec and EXTRALIBS-avfilter (e.g. -lwebpmux, pulled via the
+# tesseract -> leptonica -> libwebp chain) would whole-include the same archive
+# twice in libavfilter.so. Since every side module is combined into the main
+# module, each static archive only needs to be whole-included once anywhere; an
+# undefined reference in another side module resolves at the main-module link.
+# System libs (-lm) and -L search paths are left per-line (harmless when repeated).
+# -lz (pulled transitively via libpng's Libs.private) is dropped entirely:
+# emscripten gives side modules no system libraries or ports, so -lz cannot
+# resolve there. The zlib port is linked into the main module instead (see
+# create_web_main_module), which exports its symbols to the side modules.
+#
+# The global dedup alone still leaves copies across side modules: FFEXTRALIBS
+# also pulls in the EXTRALIBS line of every dependency, so libavdevice.so
+# whole-included the archives of avfilter, avformat and avcodec, and so on down
+# the chain. Every exported function costs a wasm table slot in every pthread
+# worker at load time (updateGOT), and the copies took the full bundle to ~99k
+# exports (~38k unique), enough to run workers out of memory. So each archive
+# on a library's own line is wrapped in $(if $(filter <lib>,$(NAME)),...): it
+# expands only while FFmpeg links that library. Libraries above it import the
+# symbols from its side module, which is one of their dylink dependencies.
+#
+# awk exits 0 even when none of its patterns match, so a change in the format of
+# config.mak would make the rewrite a silent no-op. The rewritten file is therefore
+# checked by a second awk run (verify=1) before it replaces config.mak: the build
+# fails if there are no <lib>_FFLIBS lines, -lz is still listed, an archive appears
+# on more than one EXTRALIBS line, or an archive on a library's own line is not
+# wrapped for that library. Each problem is written to build.log, and config.mak
+# is left unchanged.
+rewrite_web_ffmpeg_extralibs() {
+  local CONFIG_FILE="$1"
+  local REWRITTEN_CONFIG="${CONFIG_FILE}.dedup"
+
+  if [[ ! -f "${CONFIG_FILE}" ]]; then
+    echo -e "\n(*) FFmpeg configure did not create ${CONFIG_FILE}, so its EXTRALIBS lines cannot be rewritten.\n" 1>>"${BASEDIR}"/build.log 2>&1
+    return 1
+  fi
+
+  local EXTRALIBS_AWK='
+    function is_archive(flag) {
+      return flag ~ /^-l/ && flag != "-lm" && flag != "-lpthread"
+    }
+
+    function scope_prefix(owner) {
+      return "$(if $(filter " owner ",$(NAME)),"
+    }
+
+    function rewrite_extralibs(value, owner,    tokens, count, i, flag, line_seen, result) {
+      count = split(value, tokens, " ")
+      for (i = 1; i <= count; i++) {
+        flag = tokens[i]
+        if (flag == "" || flag == "-lz") continue
+        if (is_archive(flag)) {
+          if (archives[flag]++) continue
+          if (owner in libraries) flag = scope_prefix(owner) flag ")"
+        } else if (line_seen[flag]++) {
+          continue
+        }
+        result = result (result == "" ? "" : " ") flag
+      }
+      return result
+    }
+
+    function report(problem) {
+      print "EXTRALIBS check: " problem
+      failed = 1
+    }
+
+    function verify_extralibs(value, variable, owner,    prefix, flag, start) {
+      prefix = scope_prefix(owner)
+      value = " " value
+      # An archive can follow a space or the comma inside its Make wrapper.
+      while (match(value, /[ ,]-l[^ )]+/)) {
+        flag = substr(value, RSTART + 1, RLENGTH - 1)
+        if (flag == "-lz") report("-lz is still listed on " variable)
+        if (is_archive(flag)) {
+          if (archives[flag]++) report(flag " is listed on more than one EXTRALIBS line")
+          start = RSTART - length(prefix) + 1
+          if ((owner in libraries) && (start < 1 || substr(value, start, length(prefix)) != prefix))
+            report(flag " on " variable " is not wrapped in " prefix "...)")
+        }
+        value = substr(value, RSTART + RLENGTH)
+      }
+    }
+
+    # Read config.mak twice so library owners are known before handling EXTRALIBS.
+    NR == FNR {
+      if (match($0, /^[a-z0-9]+_FFLIBS=/)) {
+        libraries[substr($0, 1, RLENGTH - length("_FFLIBS="))] = 1
+        have_libraries = 1
+      }
+      next
+    }
+
+    /^EXTRALIBS/ {
+      equals = index($0, "=")
+      variable = substr($0, 1, equals - 1)
+      owner = substr(variable, length("EXTRALIBS-") + 1)
+      value = substr($0, equals + 1)
+      if (verify) {
+        verify_extralibs(value, variable, owner)
+      } else if (!index($0, "$(if $(filter ")) {
+        # Leave previously scoped lines intact on reruns.
+        $0 = substr($0, 1, equals) rewrite_extralibs(value, owner)
+      }
+    }
+
+    !verify { print }
+
+    END {
+      if (verify) {
+        if (!have_libraries) report("config.mak has no <lib>_FFLIBS lines")
+        exit failed
+      }
+    }
+  '
+
+  # Verify the rewritten config in a fresh AWK process before replacing the original.
+  if ! awk "${EXTRALIBS_AWK}" "${CONFIG_FILE}" "${CONFIG_FILE}" >"${REWRITTEN_CONFIG}" 2>>"${BASEDIR}"/build.log ||
+     ! awk -v verify=1 "${EXTRALIBS_AWK}" "${REWRITTEN_CONFIG}" "${REWRITTEN_CONFIG}" 1>>"${BASEDIR}"/build.log 2>&1 ||
+     ! mv "${REWRITTEN_CONFIG}" "${CONFIG_FILE}" 2>>"${BASEDIR}"/build.log; then
+    rm -f "${REWRITTEN_CONFIG}"
+    echo -e "\n(*) FFmpeg source transformation \"EXTRALIBS deduplication and scoping\" failed. See the diagnostics above.\n" 1>>"${BASEDIR}"/build.log 2>&1
+    return 1
+  fi
+}
+
 get_web_ffmpeg_external_ldflags() {
   local FFMPEG_PKG_CONFIG_LIBS
 

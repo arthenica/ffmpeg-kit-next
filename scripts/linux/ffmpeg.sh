@@ -424,6 +424,7 @@ git checkout libavutil 1>>"${BASEDIR}"/build.log 2>&1
 
 # 1. Use thread local log levels
 ${SED_INLINE} 's/static atomic_int av_log_level/__thread atomic_int av_log_level/g' "${BASEDIR}"/src/"${LIB_NAME}"/libavutil/log.c 1>>"${BASEDIR}"/build.log 2>&1 || return 1
+verify_ffmpeg_transformation "${BASEDIR}"/src/"${LIB_NAME}"/libavutil/log.c "__thread atomic_int av_log_level" "thread-local av_log_level" "static atomic_int av_log_level" || return 1
 
 # 2. Enable ffmpeg-kit protocols
 if [[ ${NO_FFMPEG_KIT_PROTOCOLS} == "1" ]]; then
@@ -500,6 +501,10 @@ fi
 
 if [[ $? -ne 0 ]]; then
   exit 1
+fi
+
+if [[ ${NO_FFMPEG_KIT_PROTOCOLS} != "1" ]]; then
+  verify_ffmpeg_kit_protocol_registration ffkitmem ffkitstream || return 1
 fi
 
 if [[ -z ${NO_OUTPUT_REDIRECTION} ]]; then

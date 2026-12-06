@@ -445,9 +445,6 @@ for library in {0..61} ${LIBRARY_VVENC} ${LIBRARY_LIBSVTAV1} ${LIBRARY_LIBJXL} $
         METAL_LINKER=$(xcrun --sdk "${SDK_NAME}" --find metallib) || return 1
         CONFIGURE_POSTFIX+=" --enable-metal --metalcc=${METAL_COMPILER} --metallib=${METAL_LINKER}"
         ;;
-      *-opengl)
-        CONFIGURE_POSTFIX+=" --enable-opengl"
-        ;;
       *-videotoolbox)
         if [[ ${FFMPEG_KIT_BUILD_TYPE} == "ios" ]]; then
           CONFIGURE_POSTFIX+=" --enable-videotoolbox"
@@ -507,8 +504,6 @@ for library in {0..61} ${LIBRARY_VVENC} ${LIBRARY_LIBSVTAV1} ${LIBRARY_LIBJXL} $
       CONFIGURE_POSTFIX+=" --disable-iconv"
     elif [[ ${library} -eq ${LIBRARY_APPLE_OPENCL} ]]; then
       CONFIGURE_POSTFIX+=" --disable-opencl"
-    elif [[ ${library} -eq ${LIBRARY_APPLE_OPENGL} ]]; then
-      CONFIGURE_POSTFIX+=" --disable-opengl"
     elif [[ ${library} -eq ${LIBRARY_APPLE_METAL} ]]; then
       CONFIGURE_POSTFIX+=" --disable-metal"
     elif [[ ${library} -eq ${LIBRARY_APPLE_VIDEOTOOLBOX} ]]; then
@@ -607,18 +602,24 @@ git checkout libavformat/hls.c 1>>"${BASEDIR}"/build.log 2>&1
 git checkout libavformat/protocols.c 1>>"${BASEDIR}"/build.log 2>&1
 git checkout libavutil 1>>"${BASEDIR}"/build.log 2>&1
 
-# 1. Workaround to prevent adding of -mdynamic-no-pic flag
-${SED_INLINE} 's/check_cflags -mdynamic-no-pic && add_asflags -mdynamic-no-pic;/check_cflags -mdynamic-no-pic;/g' "${BASEDIR}"/src/${LIB_NAME}/configure 1>>"${BASEDIR}"/build.log 2>&1 || return 1
-
-# 1b. Workaround for the --enable-vulkan-static check, which passes "defined VK_VERSION_1_3" as a function name, so its
+# 1. Workaround for the --enable-vulkan-static check, which passes "defined VK_VERSION_1_3" as a function name, so its
 # test never compiles and vulkan.pc is never used (it falls back to -lvulkan). Check vkGetInstanceProcAddr instead
 ${SED_INLINE} 's#^\(    check_pkg_config vulkan "vulkan >= [0-9.]*" "vulkan/vulkan.h"\) "defined VK_VERSION_1_3" ||$#\1 vkGetInstanceProcAddr ||#' "${BASEDIR}"/src/${LIB_NAME}/configure 1>>"${BASEDIR}"/build.log 2>&1 || return 1
+verify_ffmpeg_transformation "${BASEDIR}"/src/${LIB_NAME}/configure '"vulkan/vulkan.h" vkGetInstanceProcAddr ||' "vulkan-static pkg-config check" || return 1
 
 # 2. Workaround for videotoolbox on mac catalyst and visionOS
 if [[ ${ARCH} == *-mac-catalyst ]] || [[ ${FFMPEG_KIT_BUILD_TYPE} == "visionos" ]]; then
   ${SED_INLINE} 's/    CFDictionarySetValue(buffer_attributes\, kCVPixelBufferOpenGLESCompatibilityKey/   \/\/ CFDictionarySetValue(buffer_attributes\, kCVPixelBufferOpenGLESCompatibilityKey/g' "${BASEDIR}"/src/${LIB_NAME}/libavcodec/videotoolbox.c || return 1
+  verify_ffmpeg_transformation "${BASEDIR}"/src/${LIB_NAME}/libavcodec/videotoolbox.c \
+    "   // CFDictionarySetValue(buffer_attributes, kCVPixelBufferOpenGLESCompatibilityKey" \
+    "videotoolbox OpenGLES compatibility key disabled" \
+    "    CFDictionarySetValue(buffer_attributes, kCVPixelBufferOpenGLESCompatibilityKey" || return 1
 else
   ${SED_INLINE} 's/   \/\/ CFDictionarySetValue(buffer_attributes\, kCVPixelBufferOpenGLESCompatibilityKey/    CFDictionarySetValue(buffer_attributes\, kCVPixelBufferOpenGLESCompatibilityKey/g' "${BASEDIR}"/src/${LIB_NAME}/libavcodec/videotoolbox.c || return 1
+  verify_ffmpeg_transformation "${BASEDIR}"/src/${LIB_NAME}/libavcodec/videotoolbox.c \
+    "    CFDictionarySetValue(buffer_attributes, kCVPixelBufferOpenGLESCompatibilityKey" \
+    "videotoolbox OpenGLES compatibility key enabled" \
+    "   // CFDictionarySetValue(buffer_attributes, kCVPixelBufferOpenGLESCompatibilityKey" || return 1
 fi
 
 # 2b. Workaround for FFmpeg 9.0.2 yadif_videotoolbox crashing during worker cleanup.
@@ -645,6 +646,7 @@ fi
 
 # 4. Use thread local log levels
 ${SED_INLINE} 's/static atomic_int av_log_level/__thread atomic_int av_log_level/g' "${BASEDIR}"/src/${LIB_NAME}/libavutil/log.c 1>>"${BASEDIR}"/build.log 2>&1 || return 1
+verify_ffmpeg_transformation "${BASEDIR}"/src/${LIB_NAME}/libavutil/log.c "__thread atomic_int av_log_level" "thread-local av_log_level" "static atomic_int av_log_level" || return 1
 
 ###################################################################
 
@@ -712,7 +714,12 @@ if [[ $? -ne 0 ]]; then
   exit 1
 fi
 
+if [[ ${NO_FFMPEG_KIT_PROTOCOLS} != "1" ]]; then
+  verify_ffmpeg_kit_protocol_registration ffkitmem ffkitstream || return 1
+fi
+
 ${SED_INLINE} 's|$(SLIBNAME_WITH_MAJOR),|$(SLIBPREF)$(FULLNAME).framework/$(SLIBPREF)$(FULLNAME),|g' ${BASEDIR}/src/ffmpeg/ffbuild/config.mak 1>>"${BASEDIR}"/build.log 2>&1 || return 1
+verify_ffmpeg_transformation ${BASEDIR}/src/ffmpeg/ffbuild/config.mak '$(SLIBPREF)$(FULLNAME).framework/$(SLIBPREF)$(FULLNAME),' "framework install name" '$(SLIBNAME_WITH_MAJOR),' || return 1
 
 # BUILD DYNAMIC LIBRARIES WITH DEFAULT OPTIONS
 build_ffmpeg
@@ -732,8 +739,11 @@ create_temporary_framework "libswresample"
 create_temporary_framework "libswscale"
 
 ${SED_INLINE} 's|$(SLIBNAME_WITH_MAJOR),|$(SLIBPREF)$(FULLNAME).framework/$(SLIBPREF)$(FULLNAME),|g' ${BASEDIR}/src/ffmpeg/ffbuild/config.mak 1>>"${BASEDIR}"/build.log 2>&1 || return 1
+verify_ffmpeg_transformation ${BASEDIR}/src/ffmpeg/ffbuild/config.mak '$(SLIBPREF)$(FULLNAME).framework/$(SLIBPREF)$(FULLNAME),' "framework install name" '$(SLIBNAME_WITH_MAJOR),' || return 1
 ${SED_INLINE} 's|$(LD_LIB)|-framework lib% |g' ${BASEDIR}/src/ffmpeg/ffbuild/common.mak 1>>"${BASEDIR}"/build.log 2>&1 || return 1
+verify_ffmpeg_transformation ${BASEDIR}/src/ffmpeg/ffbuild/common.mak '$(LDLIBS:%=-framework lib% )' "link FFmpeg libraries as frameworks" '$(LD_LIB)' || return 1
 ${SED_INLINE} "s|\$(LD_PATH)lib%|-F ${FFMPEG_LIBRARY_PATH}/framework|g" ${BASEDIR}/src/ffmpeg/ffbuild/common.mak 1>>"${BASEDIR}"/build.log 2>&1 || return 1
+verify_ffmpeg_transformation ${BASEDIR}/src/ffmpeg/ffbuild/common.mak "\$(ALLFFLIBS:%=-F ${FFMPEG_LIBRARY_PATH}/framework)" "framework search path" '$(LD_PATH)lib%' || return 1
 
 # BUILD FRAMEWORKS AS DYNAMIC LIBRARIES
 build_ffmpeg

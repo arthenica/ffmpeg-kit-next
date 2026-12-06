@@ -64,7 +64,7 @@ check_protocol_patch() {
     "${protocol} protocol declaration"
   check_contains \
     "${FFMPEG_SOURCE_DIR}/libavformat/hls.c" \
-    "${protocol}" \
+    "av_strstart(proto_name, \"${protocol}\", NULL)" \
     "${protocol} HLS allow-list entry"
 }
 
@@ -144,7 +144,7 @@ if ((${#HOST_TEST_CFLAGS[@]} > 0)); then
 fi
 
 HOST_COMPILE_ARGS+=(
-  -I"${BASEDIR}/src/ffmpeg"
+  -I"${FFMPEG_SOURCE_DIR}"
   "${TEST_SOURCE}"
   -o "${BUILD_DIR}/ffkit_protocol_id_test"
 )

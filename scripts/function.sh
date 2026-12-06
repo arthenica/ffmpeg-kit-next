@@ -17,6 +17,55 @@ get_library_patch_dir() {
   echo "${PATCH_DIR}"
 }
 
+#
+# Confirms that a source transformation made by a scripts/<platform>/ffmpeg.sh recipe took effect.
+# sed and awk exit 0 even when their pattern matches nothing, so every substitution is followed by
+# this check. Both texts are fixed strings, not patterns.
+#
+# 1. file
+# 2. text that must be present after the transformation
+# 3. description of the transformation
+# 4. text that must no longer be present (optional)
+#
+verify_ffmpeg_transformation() {
+  local FILE="$1"
+  local EXPECTED_TEXT="$2"
+  local DESCRIPTION="$3"
+  local REMOVED_TEXT="$4"
+
+  if [[ ! -f "${FILE}" ]]; then
+    echo -e "\n(*) FFmpeg source transformation \"${DESCRIPTION}\" failed: ${FILE} does not exist.\n" 1>>"${BASEDIR}"/build.log 2>&1
+    return 1
+  fi
+
+  if ! grep -Fq -- "${EXPECTED_TEXT}" "${FILE}"; then
+    echo -e "\n(*) FFmpeg source transformation \"${DESCRIPTION}\" failed: \"${EXPECTED_TEXT}\" is missing from ${FILE}. The FFmpeg source likely changed, so update the transformation in scripts/<platform>/ffmpeg.sh.\n" 1>>"${BASEDIR}"/build.log 2>&1
+    return 1
+  fi
+
+  if [[ -n "${REMOVED_TEXT}" ]] && grep -Fq -- "${REMOVED_TEXT}" "${FILE}"; then
+    echo -e "\n(*) FFmpeg source transformation \"${DESCRIPTION}\" failed: \"${REMOVED_TEXT}\" is still present in ${FILE}. The FFmpeg source likely changed, so update the transformation in scripts/<platform>/ffmpeg.sh.\n" 1>>"${BASEDIR}"/build.log 2>&1
+    return 1
+  fi
+
+  echo -e "INFO: Verified FFmpeg source transformation: ${DESCRIPTION}\n" 1>>"${BASEDIR}"/build.log 2>&1
+}
+
+#
+# Confirms, after FFmpeg configure, that the custom ffmpeg-kit protocols are registered. configure
+# lists only the protocols declared as "extern const URLProtocol ff_<name>_protocol;" in
+# libavformat/protocols.c, so a declaration it does not recognise would leave a protocol unreachable.
+#
+# 1..n. protocol names
+#
+verify_ffmpeg_kit_protocol_registration() {
+  local FFKIT_PROTOCOL
+
+  for FFKIT_PROTOCOL in "$@"; do
+    verify_ffmpeg_transformation "${BASEDIR}/src/ffmpeg/libavformat/protocol_list.c" "&ff_${FFKIT_PROTOCOL}_protocol," "${FFKIT_PROTOCOL} protocol registration" || return 1
+  done
+}
+
 get_arch_name() {
   case $1 in
   0) echo "arm-v7a" ;; # android
@@ -206,11 +255,6 @@ get_library_name() {
       echo "macos-opencl"
     fi
     ;;
-  61)
-    if [[ ${FFMPEG_KIT_BUILD_TYPE} == "macos" ]]; then
-      echo "macos-opengl"
-    fi
-    ;;
   62) echo "linux-fontconfig" ;;
   63) echo "linux-freetype" ;;
   64) echo "linux-fribidi" ;;
@@ -325,7 +369,6 @@ from_library_name() {
   ios-libuuid | macos-libuuid | tvos-libuuid | visionos-libuuid) echo 58 ;;
   macos-coreimage) echo 59 ;;
   macos-opencl) echo 60 ;;
-  macos-opengl) echo 61 ;;
   linux-fontconfig) echo 62 ;;
   linux-freetype) echo 63 ;;
   linux-fribidi) echo 64 ;;
@@ -479,7 +522,7 @@ is_library_supported_on_platform() {
     ;;
 
   # ONLY MACOS
-  59 | 60 | 61)
+  59 | 60)
     if [[ ${FFMPEG_KIT_BUILD_TYPE} == "macos" ]]; then
       echo "0"
     else
@@ -1481,9 +1524,6 @@ set_library() {
     ;;
   macos-opencl)
     ENABLED_LIBRARIES[LIBRARY_APPLE_OPENCL]=$2
-    ;;
-  macos-opengl)
-    ENABLED_LIBRARIES[LIBRARY_APPLE_OPENGL]=$2
     ;;
   chromaprint)
     ENABLED_LIBRARIES[LIBRARY_CHROMAPRINT]=$2

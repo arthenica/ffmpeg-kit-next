@@ -514,6 +514,7 @@ git checkout libavutil 1>>"${BASEDIR}"/build.log 2>&1
 
 # 1. Use thread local log levels
 ${SED_INLINE} 's/static atomic_int av_log_level/__thread atomic_int av_log_level/g' "${BASEDIR}"/src/"${LIB_NAME}"/libavutil/log.c 1>>"${BASEDIR}"/build.log 2>&1 || return 1
+verify_ffmpeg_transformation "${BASEDIR}"/src/"${LIB_NAME}"/libavutil/log.c "__thread atomic_int av_log_level" "thread-local av_log_level" "static atomic_int av_log_level" || return 1
 
 # 2. Enable ffmpeg-kit protocols
 if [[ ${NO_FFMPEG_KIT_PROTOCOLS} == "1" ]]; then
@@ -531,12 +532,7 @@ fi
 
 # 3. Make the gfxcapture filter name the C++ runtime that is actually linked (libc++), not libstdc++, which does not exist in CLANG64/CLANGARM64
 ${SED_INLINE} 's#^gfxcapture_filter_extralibs="-lstdc++"$#gfxcapture_filter_extralibs="-lc++"#' "${BASEDIR}"/src/${LIB_NAME}/configure 1>>"${BASEDIR}"/build.log 2>&1 || return 1
-
-# sed exits 0 even when it matches nothing, so confirm the patched line is present
-if ! grep -q '^gfxcapture_filter_extralibs="-lc++"$' "${BASEDIR}"/src/${LIB_NAME}/configure; then
-  echo -e "\n(*) Failed to patch gfxcapture_filter_extralibs in FFmpeg configure: the expected line is gone, so the FFmpeg source likely changed. Update the sed in scripts/windows/ffmpeg.sh.\n" 1>>"${BASEDIR}"/build.log 2>&1
-  return 1
-fi
+verify_ffmpeg_transformation "${BASEDIR}"/src/${LIB_NAME}/configure 'gfxcapture_filter_extralibs="-lc++"' "gfxcapture C++ runtime" 'gfxcapture_filter_extralibs="-lstdc++"' || return 1
 
 ###################################################################
 
@@ -595,10 +591,15 @@ if [[ $? -ne 0 ]]; then
   exit 1
 fi
 
+if [[ ${NO_FFMPEG_KIT_PROTOCOLS} != "1" ]]; then
+  verify_ffmpeg_kit_protocol_registration ffkitmem ffkitstream || return 1
+fi
+
 # MinGW may link fcntl(), but does not provide F_SETFD or FD_CLOEXEC.
 ${SED_INLINE} 's/^#define HAVE_FCNTL 1$/#define HAVE_FCNTL 0/' \
   "${BASEDIR}/src/ffmpeg/config.h" \
   1>>"${BASEDIR}/build.log" 2>&1 || return 1
+verify_ffmpeg_transformation "${BASEDIR}/src/ffmpeg/config.h" "#define HAVE_FCNTL 0" "HAVE_FCNTL disabled" "#define HAVE_FCNTL 1" || return 1
 
 # FFMPEG DERIVES dlltool AS "${cross_prefix}dlltool" AND HAS NO CONFIGURE OPTION
 # TO OVERRIDE IT. THE MinGW DLL RULE USES $(DLLTOOL) TO CREATE THE IMPORT LIBRARY,

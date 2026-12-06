@@ -37,7 +37,6 @@ When compilation ends, libraries are created under the prebuilt folder.\n"
   echo -e "  --enable-lib-macos-libiconv\tbuild with built-in libiconv [no]"
   echo -e "  --enable-lib-macos-coreimage\tbuild with built-in Apple CoreImage support [no]"
   echo -e "  --enable-lib-macos-opencl\tbuild with built-in OpenCL [no]"
-  echo -e "  --enable-lib-macos-opengl\tbuild with built-in OpenGL [no]"
 
   display_help_common_libraries
   display_help_gpl_libraries
