@@ -6,7 +6,7 @@
  * Copyright (c) 2026 Taner Sener
  *
  * This modified file is part of FFmpegKitNext.
- * It is derived from FFmpeg's fftools/ffmpeg_sched.h at tag n9.0.2.
+ * It is derived from FFmpeg's fftools/ffmpeg_sched.h at tag n9.1.
  *
  * The original FFmpeg source is licensed under the GNU Lesser General
  * Public License version 2.1 or later. FFmpegKitNext distributes this
@@ -31,6 +31,10 @@
  * Modification history:
  *
  * ffmpeg-kit changes by Taner Sener
+ *
+ * 12.2026
+ * --------------------------------------------------------
+ * - FFmpeg 9.1 changes migrated
  *
  * 09.2026
  * --------------------------------------------------------
@@ -291,7 +295,7 @@ int sch_add_mux(Scheduler *sch, SchThreadFunc func, int (*init)(void *),
  * Default size of a packet thread queue.  For muxing this can be overridden by
  * the thread_queue_size option as passed to a call to sch_add_mux().
  */
-#define DEFAULT_PACKET_THREAD_QUEUE_SIZE 8
+#define DEFAULT_PACKET_THREAD_QUEUE_SIZE 2
 
 /**
  * Default size of a frame thread queue.

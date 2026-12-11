@@ -622,14 +622,6 @@ else
     "   // CFDictionarySetValue(buffer_attributes, kCVPixelBufferOpenGLESCompatibilityKey" || return 1
 fi
 
-# 2b. Workaround for FFmpeg 9.0.2 yadif_videotoolbox crashing during worker cleanup.
-if [[ ${ENABLED_LIBRARIES[$LIBRARY_APPLE_METAL]:-0} -eq 1 ]] && \
-    ! grep -q '@autoreleasepool' libavfilter/vf_yadif_videotoolbox.m; then
-  FFMPEG_PATCH_DIR=$(get_library_patch_dir "${LIB_NAME}") || return 1
-  patch -p1 <"${FFMPEG_PATCH_DIR}/yadif-videotoolbox-autorelease.patch" \
-    1>>"${BASEDIR}/build.log" 2>&1 || return 1
-fi
-
 # 3. Enable ffmpeg-kit protocols
 if [[ ${NO_FFMPEG_KIT_PROTOCOLS} == "1" ]]; then
   echo -e "\nINFO: Disabled custom ffmpeg-kit protocols\n" 1>>"${BASEDIR}"/build.log 2>&1
