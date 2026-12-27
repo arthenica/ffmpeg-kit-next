@@ -229,9 +229,8 @@ extern void addSessionToSessionHistory(id<Session> session);
 }
 
 - (void)cancel {
-    if (_state == SessionStateRunning) {
-        [FFmpegKit cancel:_sessionId];
-    }
+    // HAS NO EFFECT UNLESS THE SESSION WAS SUBMITTED AND HAS NOT ENDED
+    [FFmpegKit cancel:_sessionId];
 }
 
 @end

@@ -166,8 +166,4 @@ bool ffmpegkit::internal::AbstractSession::isMediaInformation() const {
     return false;
 }
 
-void ffmpegkit::internal::AbstractSession::cancel() {
-    if (_state == SessionStateRunning) {
-        FFmpegKit::cancel(_sessionId);
-    }
-}
+void ffmpegkit::internal::AbstractSession::cancel() { FFmpegKit::cancel(_sessionId); }

@@ -41,6 +41,19 @@ open class AsyncGetMediaInformationTask @JvmOverloads constructor(
     /** Set when FFmpegKitConfig counted this task as queued when it submitted it. */
     internal var queued = false
 
+    /**
+     * The registration for cancellation that FFmpegKitConfig made when it submitted this task. A task
+     * that an application runs itself has none and registers when it starts.
+     */
+    private var registration: SessionRegistration? = null
+
+    /** Called by FFmpegKitConfig before it submits this task. */
+    @JvmSynthetic
+    internal fun attach(registration: SessionRegistration) {
+        this.registration = registration
+        queued = true
+    }
+
     override fun run() {
         val state = LibraryState.claim(queued)
         try {
@@ -52,15 +65,31 @@ open class AsyncGetMediaInformationTask @JvmOverloads constructor(
         }
     }
 
-    /** Runs or rejects the claimed session; the session is released when this returns. */
+    /**
+     * Runs or rejects the claimed session; the session is released when this returns. Its
+     * registration for cancellation is released before the session is marked as ended, and so before
+     * the callbacks, which may submit it again.
+     */
     private fun runClaimed(state: Int) {
         val session = mediaInformationSession ?: return
         mediaInformationSession = null
 
-        if (state == LibraryState.RUNNING) {
-            FFmpegKitConfig.runMediaInformationSession(session)
-        } else {
-            LibraryState.reject(session)
+        val submitted = registration
+        if (submitted != null && !submitted.start()) {
+            // The Future was cancelled as the task began and the session was submitted again.
+            return
+        }
+        val registration = submitted ?: session.registerRun(false)
+        try {
+            if (state == LibraryState.RUNNING) {
+                FFmpegKitConfig.runMediaInformationSession(session, registration)
+            } else {
+                registration.release()
+                LibraryState.reject(session)
+            }
+        } finally {
+            // Has an effect only after an unexpected exception.
+            registration.release()
         }
         if (state != LibraryState.TERMINATED) {
             notifyComplete(session)

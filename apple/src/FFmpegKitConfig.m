@@ -37,6 +37,7 @@
 #import "libavutil/mem.h"
 #import <errno.h>
 #import <limits.h>
+#import <os/lock.h>
 #import <stdatomic.h>
 #import <stdint.h>
 #import <sys/stat.h>
@@ -67,6 +68,15 @@ static NSRecursiveLock *sessionDeleteListenerLock;
 /** Session control variables */
 #define SESSION_MAP_SIZE 1000
 static atomic_short sessionMap[SESSION_MAP_SIZE];
+/**
+ * The session that owns each slot of the map and its registrations that are not
+ * released yet. Guarded by a lock of their own, together with the transitions of
+ * the map to and from free. It is the innermost lock: nothing else is locked or
+ * called while it is held.
+ */
+static os_unfair_lock sessionRegistrationLock = OS_UNFAIR_LOCK_INIT;
+static long sessionRegistrationIds[SESSION_MAP_SIZE];
+static int sessionRegistrationCounts[SESSION_MAP_SIZE];
 static atomic_int sessionInTransitMessageCountMap[SESSION_MAP_SIZE];
 
 static dispatch_queue_t asyncDispatchQueue;
@@ -556,43 +566,97 @@ CallbackData *callbackDataRemove() {
 static void ffkit_stream_wake_sessions(void);
 
 /**
- * Registers a session id to the session map.
+ * Registers one pending run of a session in the session map. The first
+ * registration of a session sets its slot to registered (1). A further one for
+ * the same id only raises the count, so a cancel that was already sent (2) is
+ * kept and covers this run too. Every registration needs exactly one
+ * removeSession call.
+ *
+ * The session state is a plain field. The fence here and the one a cancel
+ * starts with make sure that a thread that has seen the session RUNNING also
+ * sees its registration.
  *
  * @param sessionId session id
  */
 void registerSessionId(long sessionId) {
-    atomic_store(&sessionMap[sessionId % SESSION_MAP_SIZE], 1);
+    const long slot = sessionId % SESSION_MAP_SIZE;
+    os_unfair_lock_lock(&sessionRegistrationLock);
+    if (sessionRegistrationCounts[slot] > 0 && sessionRegistrationIds[slot] == sessionId) {
+        sessionRegistrationCounts[slot]++;
+    } else {
+        // THE SLOT IS FREE, OR TAKEN OVER FROM ANOTHER SESSION
+        sessionRegistrationIds[slot] = sessionId;
+        sessionRegistrationCounts[slot] = 1;
+        atomic_store(&sessionMap[slot], 1);
+    }
+    os_unfair_lock_unlock(&sessionRegistrationLock);
+    atomic_thread_fence(memory_order_seq_cst);
 }
 
 /**
- * Removes a session id from the session map.
+ * Releases one registration of a session. The slot becomes free (0) with the
+ * last one. Does nothing if the slot does not belong to this session.
  *
  * @param sessionId session id
  */
 void removeSession(long sessionId) {
-    atomic_store(&sessionMap[sessionId % SESSION_MAP_SIZE], 0);
+    const long slot = sessionId % SESSION_MAP_SIZE;
+    os_unfair_lock_lock(&sessionRegistrationLock);
+    if (sessionRegistrationCounts[slot] > 0 && sessionRegistrationIds[slot] == sessionId) {
+        sessionRegistrationCounts[slot]--;
+        if (sessionRegistrationCounts[slot] == 0) {
+            atomic_store(&sessionMap[slot], 0);
+        }
+    }
+    os_unfair_lock_unlock(&sessionRegistrationLock);
+}
+
+/** The registration that the caller of one run holds for it. */
+typedef struct SessionRegistration {
+    long sessionId;
+    BOOL held;
+} SessionRegistration;
+
+static SessionRegistration registerSessionRun(long sessionId) {
+    registerSessionId(sessionId);
+    return (SessionRegistration){sessionId, YES};
+}
+
+/** Releases the registration of one run. Further calls do nothing. */
+static void releaseSessionRun(SessionRegistration *registration) {
+    if (registration->held) {
+        registration->held = NO;
+        removeSession(registration->sessionId);
+    }
 }
 
 /**
- * Adds a cancel session request to the session map.
+ * Adds a cancel session request to the session map. Only a registered session
+ * (1) is switched to cancel (2). A cancel for a completed, unknown or not yet
+ * submitted session leaves its idle slot (0) untouched, so no later session can
+ * inherit it.
  *
  * @param sessionId session id
  */
 void cancelSession(long sessionId) {
-    atomic_store(&sessionMap[sessionId % SESSION_MAP_SIZE], 2);
+    short registered = 1;
+    atomic_thread_fence(memory_order_seq_cst);
+    atomic_compare_exchange_strong(&sessionMap[sessionId % SESSION_MAP_SIZE], &registered, 2);
     ffkit_stream_wake_sessions();
 }
 
 /**
- * Adds a cancel session request for every running session to the session map.
- * Only sessions currently marked running (1) are switched to cancel (2); slots
- * that are idle (0) or already cancelling (2) are left untouched, and a session
- * that starts after this call claims its own slot and is therefore unaffected.
+ * Adds a cancel session request for every registered session to the session map.
+ * This includes submitted sessions that still wait on their dispatch queue.
+ * Slots that are idle (0) or already cancelling (2) are left untouched, and a
+ * session submitted after this call claims its own slot and is therefore
+ * unaffected.
  */
 void cancelAllSessions(void) {
+    atomic_thread_fence(memory_order_seq_cst);
     for (int i = 0; i < SESSION_MAP_SIZE; i++) {
-        short running = 1;
-        atomic_compare_exchange_strong(&sessionMap[i], &running, 2);
+        short registered = 1;
+        atomic_compare_exchange_strong(&sessionMap[i], &registered, 2);
     }
     ffkit_stream_wake_sessions();
 }
@@ -1579,23 +1643,27 @@ int executeFFmpeg(long sessionId, NSArray *arguments) {
     }
     commandCharPArray[[arguments count] + 1] = NULL;
 
-    // REGISTER THE ID BEFORE STARTING THE SESSION
+    // THIS RUN HAS ITS OWN REGISTRATION NEXT TO THE ONE OF THE CALLER. IT KEEPS A
+    // CANCEL THAT ARRIVED BEFORE
     globalSessionId = sessionId;
     registerSessionId(sessionId);
 
-    // A SHUTDOWN THAT CANCELLED ALL SESSIONS JUST BEFORE THIS ONE REGISTERED
-    // STILL STOPS IT
-    if (atomic_load(&shutdownState) != LibraryRunning) {
-        cancelSession(sessionId);
+    int returnCode;
+    @try {
+        // A SHUTDOWN THAT CANCELLED ALL SESSIONS JUST BEFORE THIS ONE REGISTERED
+        // STILL STOPS IT
+        if (atomic_load(&shutdownState) != LibraryRunning) {
+            cancelSession(sessionId);
+        }
+
+        resetMessagesInTransmit(sessionId);
+
+        // RUN
+        returnCode = ffmpeg_execute(([arguments count] + 1), commandCharPArray);
+    } @finally {
+        // ALWAYS RELEASE THE REGISTRATION OF THIS RUN
+        removeSession(sessionId);
     }
-
-    resetMessagesInTransmit(sessionId);
-
-    // RUN
-    int returnCode = ffmpeg_execute(([arguments count] + 1), commandCharPArray);
-
-    // ALWAYS REMOVE THE ID FROM THE MAP
-    removeSession(sessionId);
 
     // CLEANUP
     av_free(commandCharPArray[0]);
@@ -1626,25 +1694,29 @@ int executeFFprobeToBuffer(long sessionId, NSArray *arguments, AVBPrint *outputB
     }
     commandCharPArray[[arguments count] + 1] = NULL;
 
-    // REGISTER THE ID BEFORE STARTING THE SESSION
+    // THIS RUN HAS ITS OWN REGISTRATION NEXT TO THE ONE OF THE CALLER. IT KEEPS A
+    // CANCEL THAT ARRIVED BEFORE
     globalSessionId = sessionId;
     registerSessionId(sessionId);
 
-    resetMessagesInTransmit(sessionId);
+    int returnCode;
+    @try {
+        resetMessagesInTransmit(sessionId);
 
-    // WHEN A BUFFER IS PROVIDED, ffprobe WRITES ITS FORMATTED OUTPUT THERE
-    // INSTEAD OF THE av_log/stdout PATH. THE POINTER IS THREAD-LOCAL INSIDE
-    // ffprobe AND IS CLEARED IMMEDIATELY AFTER THE RUN SO A REUSED THREAD NEVER
-    // SEES A STALE (FINALIZED) BUFFER ON A LATER ffprobe EXECUTION.
-    ffprobe_set_media_information_buffer(outputBuffer);
+        // WHEN A BUFFER IS PROVIDED, ffprobe WRITES ITS FORMATTED OUTPUT THERE
+        // INSTEAD OF THE av_log/stdout PATH. THE POINTER IS THREAD-LOCAL INSIDE
+        // ffprobe AND IS CLEARED IMMEDIATELY AFTER THE RUN SO A REUSED THREAD
+        // NEVER SEES A STALE (FINALIZED) BUFFER ON A LATER ffprobe EXECUTION.
+        ffprobe_set_media_information_buffer(outputBuffer);
 
-    // RUN
-    int returnCode = ffprobe_execute(([arguments count] + 1), commandCharPArray);
+        // RUN
+        returnCode = ffprobe_execute(([arguments count] + 1), commandCharPArray);
 
-    ffprobe_set_media_information_buffer(NULL);
-
-    // ALWAYS REMOVE THE ID FROM THE MAP
-    removeSession(sessionId);
+        ffprobe_set_media_information_buffer(NULL);
+    } @finally {
+        // ALWAYS RELEASE THE REGISTRATION OF THIS RUN
+        removeSession(sessionId);
+    }
 
     // CLEANUP
     av_free(commandCharPArray[0]);
@@ -1657,10 +1729,15 @@ int executeFFprobe(long sessionId, NSArray *arguments) {
     return executeFFprobeToBuffer(sessionId, arguments, NULL);
 }
 
+/*
+ * Each method runs a session for which the caller holds a registration. It
+ * releases that registration before the session is marked completed or failed, so
+ * a session that is seen as ended can be submitted again and starts fresh.
+ */
 @interface FFmpegKitConfig ()
-+ (void)runFFmpegSession:(FFmpegSession *)ffmpegSession;
-+ (void)runFFprobeSession:(FFprobeSession *)ffprobeSession;
-+ (void)runMediaInformationSession:(MediaInformationSession *)mediaInformationSession withTimeout:(int)waitTimeout;
++ (void)runFFmpegSession:(FFmpegSession *)ffmpegSession withRegistration:(SessionRegistration *)registration;
++ (void)runFFprobeSession:(FFprobeSession *)ffprobeSession withRegistration:(SessionRegistration *)registration;
++ (void)runMediaInformationSession:(MediaInformationSession *)mediaInformationSession withTimeout:(int)waitTimeout withRegistration:(SessionRegistration *)registration;
 @end
 
 /** Calls the session's complete callback, then the global one. */
@@ -1755,15 +1832,24 @@ static void notifySessionComplete(id<Session> session) {
     }
 }
 
-/** Shared async flow. Queued blocks remain on the caller's dispatch queue. */
-static void submitAsyncExecution(id<Session> session, dispatch_queue_t queue, void (^execute)(id<Session>)) {
+/**
+ * Shared async flow. Queued blocks remain on the caller's dispatch queue.
+ *
+ * The session is registered for cancellation here, under the same lock that
+ * admits it, so a cancel or cancel-all sent before its block runs still reaches
+ * it. The block releases the registration in every state, before the session is
+ * marked as ended.
+ */
+static void submitAsyncExecution(id<Session> session, dispatch_queue_t queue, void (^execute)(id<Session>, SessionRegistration *)) {
     if (session == nil) {
         return;
     }
+    const long sessionId = [session getSessionId];
     [executionCondition lock];
     const BOOL accepted = atomic_load(&shutdownState) == LibraryRunning;
     if (accepted) {
         queuedExecutionCount++;
+        registerSessionId(sessionId);
     }
     [executionCondition unlock];
     if (!accepted) {
@@ -1774,6 +1860,7 @@ static void submitAsyncExecution(id<Session> session, dispatch_queue_t queue, vo
 
     __block id<Session> heldSession = session;
     dispatch_async(queue, ^{
+      SessionRegistration registration = {sessionId, YES};
       [executionCondition lock];
       queuedExecutionCount--;
       const LibraryState state = atomic_load(&shutdownState);
@@ -1787,10 +1874,16 @@ static void submitAsyncExecution(id<Session> session, dispatch_queue_t queue, vo
 
       @try {
           @autoreleasepool {
-              if (state == LibraryRunning) {
-                  execute(heldSession);
-              } else {
-                  rejectSession(heldSession);
+              @try {
+                  if (state == LibraryRunning) {
+                      execute(heldSession, &registration);
+                  } else {
+                      releaseSessionRun(&registration);
+                      rejectSession(heldSession);
+                  }
+              } @finally {
+                  // Has an effect only after an unexpected exception.
+                  releaseSessionRun(&registration);
               }
               if (counted) {
                   notifySessionComplete(heldSession);
@@ -2493,9 +2586,11 @@ static void finishShutdown(NSDate *cleanupDeadline) {
         rejectSession(ffmpegSession);
         return;
     }
+    SessionRegistration registration = registerSessionRun([ffmpegSession getSessionId]);
     @try {
-        [FFmpegKitConfig runFFmpegSession:ffmpegSession];
+        [FFmpegKitConfig runFFmpegSession:ffmpegSession withRegistration:&registration];
     } @finally {
+        releaseSessionRun(&registration);
         endExecution();
     }
 }
@@ -2505,9 +2600,11 @@ static void finishShutdown(NSDate *cleanupDeadline) {
         rejectSession(ffprobeSession);
         return;
     }
+    SessionRegistration registration = registerSessionRun([ffprobeSession getSessionId]);
     @try {
-        [FFmpegKitConfig runFFprobeSession:ffprobeSession];
+        [FFmpegKitConfig runFFprobeSession:ffprobeSession withRegistration:&registration];
     } @finally {
+        releaseSessionRun(&registration);
         endExecution();
     }
 }
@@ -2517,39 +2614,45 @@ static void finishShutdown(NSDate *cleanupDeadline) {
         rejectSession(mediaInformationSession);
         return;
     }
+    SessionRegistration registration = registerSessionRun([mediaInformationSession getSessionId]);
     @try {
-        [FFmpegKitConfig runMediaInformationSession:mediaInformationSession withTimeout:waitTimeout];
+        [FFmpegKitConfig runMediaInformationSession:mediaInformationSession withTimeout:waitTimeout withRegistration:&registration];
     } @finally {
+        releaseSessionRun(&registration);
         endExecution();
     }
 }
 
-+ (void)runFFmpegSession:(FFmpegSession *)ffmpegSession {
++ (void)runFFmpegSession:(FFmpegSession *)ffmpegSession withRegistration:(SessionRegistration *)registration {
     [ffmpegSession startRunning];
 
     @try {
         int returnCode = executeFFmpeg([ffmpegSession getSessionId], [ffmpegSession getArguments]);
+        releaseSessionRun(registration);
         [ffmpegSession complete:[[ReturnCode alloc] init:returnCode]];
     } @catch (NSException *exception) {
+        releaseSessionRun(registration);
         [ffmpegSession fail:exception];
         NSLog(@"FFmpeg execute failed: %@.%@", [FFmpegKitConfig argumentsToString:[ffmpegSession getArguments]], [NSString stringWithFormat:@"%@", [exception callStackSymbols]]);
     }
 }
 
-+ (void)runFFprobeSession:(FFprobeSession *)ffprobeSession {
++ (void)runFFprobeSession:(FFprobeSession *)ffprobeSession withRegistration:(SessionRegistration *)registration {
     [ffprobeSession startRunning];
 
     @try {
         int returnCode = executeFFprobe([ffprobeSession getSessionId], [ffprobeSession getArguments]);
+        releaseSessionRun(registration);
         // Shutdown may have dropped output; the native result still stands.
         [ffprobeSession complete:[[ReturnCode alloc] init:returnCode]];
     } @catch (NSException *exception) {
+        releaseSessionRun(registration);
         [ffprobeSession fail:exception];
         NSLog(@"FFprobe execute failed: %@.%@", [FFmpegKitConfig argumentsToString:[ffprobeSession getArguments]], [NSString stringWithFormat:@"%@", [exception callStackSymbols]]);
     }
 }
 
-+ (void)runMediaInformationSession:(MediaInformationSession *)mediaInformationSession withTimeout:(int)waitTimeout {
++ (void)runMediaInformationSession:(MediaInformationSession *)mediaInformationSession withTimeout:(int)waitTimeout withRegistration:(SessionRegistration *)registration {
     [mediaInformationSession startRunning];
 
     ReturnCode *returnCode = nil;
@@ -2561,6 +2664,7 @@ static void finishShutdown(NSDate *cleanupDeadline) {
         @try {
             int returnCodeValue = executeFFprobeToBuffer([mediaInformationSession getSessionId], [mediaInformationSession getArguments], &mediaInformationBuffer);
             returnCode = [[ReturnCode alloc] init:returnCodeValue];
+            releaseSessionRun(registration);
             [mediaInformationSession complete:returnCode];
 
             // NOTE: waitTimeout is retained for API compatibility but is no
@@ -2577,6 +2681,7 @@ static void finishShutdown(NSDate *cleanupDeadline) {
             av_bprint_finalize(&mediaInformationBuffer, NULL);
         }
     } @catch (NSException *exception) {
+        releaseSessionRun(registration);
         [mediaInformationSession fail:exception];
         NSLog(@"Get media information execute failed: %@.%@", [FFmpegKitConfig argumentsToString:[mediaInformationSession getArguments]], [NSString stringWithFormat:@"\n%@\n%@", [exception userInfo], [exception callStackSymbols]]);
     }
@@ -2587,8 +2692,8 @@ static void finishShutdown(NSDate *cleanupDeadline) {
 }
 
 + (void)asyncFFmpegExecute:(FFmpegSession *)ffmpegSession onDispatchQueue:(dispatch_queue_t)queue {
-    submitAsyncExecution(ffmpegSession, queue, ^(id<Session> session) {
-      [FFmpegKitConfig runFFmpegSession:(FFmpegSession *)session];
+    submitAsyncExecution(ffmpegSession, queue, ^(id<Session> session, SessionRegistration *registration) {
+      [FFmpegKitConfig runFFmpegSession:(FFmpegSession *)session withRegistration:registration];
     });
 }
 
@@ -2597,8 +2702,8 @@ static void finishShutdown(NSDate *cleanupDeadline) {
 }
 
 + (void)asyncFFprobeExecute:(FFprobeSession *)ffprobeSession onDispatchQueue:(dispatch_queue_t)queue {
-    submitAsyncExecution(ffprobeSession, queue, ^(id<Session> session) {
-      [FFmpegKitConfig runFFprobeSession:(FFprobeSession *)session];
+    submitAsyncExecution(ffprobeSession, queue, ^(id<Session> session, SessionRegistration *registration) {
+      [FFmpegKitConfig runFFprobeSession:(FFprobeSession *)session withRegistration:registration];
     });
 }
 
@@ -2607,8 +2712,8 @@ static void finishShutdown(NSDate *cleanupDeadline) {
 }
 
 + (void)asyncGetMediaInformationExecute:(MediaInformationSession *)mediaInformationSession onDispatchQueue:(dispatch_queue_t)queue withTimeout:(int)waitTimeout {
-    submitAsyncExecution(mediaInformationSession, queue, ^(id<Session> session) {
-      [FFmpegKitConfig runMediaInformationSession:(MediaInformationSession *)session withTimeout:waitTimeout];
+    submitAsyncExecution(mediaInformationSession, queue, ^(id<Session> session, SessionRegistration *registration) {
+      [FFmpegKitConfig runMediaInformationSession:(MediaInformationSession *)session withTimeout:waitTimeout withRegistration:registration];
     });
 }
 

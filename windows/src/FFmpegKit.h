@@ -135,7 +135,13 @@ class FFmpegKit {
     }
 
     /**
-     * <p>Cancels all running sessions.
+     * <p>Cancels all sessions that were submitted for execution and have not ended,
+     * including ones that have not started running yet. A session without a pending
+     * run at the time of the call is not affected.
+     * An FFmpeg session that waits ends as cancelled when its turn comes. FFprobe and
+     * media information sessions react to a cancel only while they wait for stream
+     * data. A cancel covers all pending runs of a session that was submitted more
+     * than once.
      */
     static void cancel() {
         ffk_ffmpegkit_cancel();
@@ -143,7 +149,12 @@ class FFmpegKit {
     }
 
     /**
-     * <p>Cancels the session specified with sessionId.
+     * <p>Cancels the session with this id, if it was submitted for execution and has
+     * not ended, including before it starts running. Has no effect otherwise.
+     * An FFmpeg session that waits ends as cancelled when its turn comes. FFprobe and
+     * media information sessions react to a cancel only while they wait for stream
+     * data. A cancel covers all pending runs of a session that was submitted more
+     * than once.
      *
      * @param sessionId id of the session that will be cancelled
      */

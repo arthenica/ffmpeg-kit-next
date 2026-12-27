@@ -41,7 +41,8 @@ extern void removeSession(long sessionId);
 extern void resetMessagesInTransmit(long sessionId);
 
 /**
- * Synchronously executes FFprobe natively with arguments provided.
+ * Synchronously executes FFprobe natively with arguments provided. Applications
+ * can call this directly, so the caller may not have registered the session.
  *
  * @param env pointer to native method interface
  * @param object reference to the class on which this method is invoked
@@ -88,7 +89,8 @@ Java_com_arthenica_ffmpegkit_FFmpegKitConfig_nativeFFprobeExecute(
     }
     argv[argumentCount] = NULL;
 
-    // REGISTER THE ID BEFORE STARTING THE SESSION
+    // THIS RUN HAS ITS OWN REGISTRATION NEXT TO THE ONE OF THE CALLER, IF THERE IS
+    // ONE. IT KEEPS A CANCEL THAT ARRIVED BEFORE
     globalSessionId = (long)id;
     addSession((long)id);
 
@@ -97,7 +99,7 @@ Java_com_arthenica_ffmpegkit_FFmpegKitConfig_nativeFFprobeExecute(
     // RUN
     int returnCode = ffprobe_execute(argumentCount, argv);
 
-    // ALWAYS REMOVE THE ID FROM THE MAP
+    // ALWAYS RELEASE THE REGISTRATION OF THIS RUN
     removeSession((long)id);
 
     // CLEANUP
@@ -171,7 +173,8 @@ Java_com_arthenica_ffmpegkit_FFmpegKitConfig_nativeFFprobeGetMediaInformation(
     }
     argv[argumentCount] = NULL;
 
-    // REGISTER THE ID BEFORE STARTING THE SESSION
+    // THIS RUN HAS ITS OWN REGISTRATION NEXT TO THE ONE OF THE CALLER. IT KEEPS A
+    // CANCEL THAT ARRIVED BEFORE
     globalSessionId = (long)id;
     addSession((long)id);
 
@@ -189,7 +192,7 @@ Java_com_arthenica_ffmpegkit_FFmpegKitConfig_nativeFFprobeGetMediaInformation(
 
     ffprobe_set_media_information_buffer(NULL);
 
-    // ALWAYS REMOVE THE ID FROM THE MAP
+    // ALWAYS RELEASE THE REGISTRATION OF THIS RUN
     removeSession((long)id);
 
     // BUILD THE RESULT (RAW UTF-8 BYTES; NULL WHEN ffprobe FAILED)

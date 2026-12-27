@@ -274,7 +274,12 @@ class AbstractSession : public Session,
     virtual bool isMediaInformation() const override;
 
     /**
-     * Cancels running the session.
+     * Cancels the session if it was submitted for execution and has not ended,
+     * including before it starts running. Has no effect otherwise.
+     * An FFmpeg session that waits ends as cancelled when its turn comes. FFprobe and
+     * media information sessions react to a cancel only while they wait for stream
+     * data. A cancel covers all pending runs of a session that was submitted more
+     * than once.
      */
     void cancel() override;
 
