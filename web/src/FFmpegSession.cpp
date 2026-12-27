@@ -54,7 +54,7 @@ struct ffmpegkit::FFmpegSession::PublicFFmpegSession : public ffmpegkit::FFmpegS
 };
 
 ffmpegkit::FFmpegSession::FFmpegSession(const std::list<std::string> &arguments, FFmpegSessionCompleteCallback completeCallback, ffmpegkit::LogCallback logCallback, ffmpegkit::StatisticsCallback statisticsCallback, LogRedirectionStrategy logRedirectionStrategy)
-    : ffmpegkit::AbstractSession(arguments, logCallback, logRedirectionStrategy), _completeCallback{completeCallback}, _statisticsCallback{statisticsCallback}, _statistics{std::make_shared<std::list<std::shared_ptr<ffmpegkit::Statistics>>>()} {}
+    : ffmpegkit::AbstractSession(arguments, logCallback, logRedirectionStrategy), _completeCallback{completeCallback}, _statisticsCallback{statisticsCallback} {}
 
 ffmpegkit::StatisticsCallback ffmpegkit::FFmpegSession::getStatisticsCallback() { return _statisticsCallback; }
 
@@ -75,17 +75,24 @@ std::shared_ptr<std::list<std::shared_ptr<ffmpegkit::Statistics>>> ffmpegkit::FF
 
 std::shared_ptr<std::list<std::shared_ptr<ffmpegkit::Statistics>>> ffmpegkit::FFmpegSession::getAllStatistics() { return this->getAllStatisticsWithTimeout(ffmpegkit::AbstractSession::DefaultTimeoutForAsynchronousMessagesInTransmit); }
 
-std::shared_ptr<std::list<std::shared_ptr<ffmpegkit::Statistics>>> ffmpegkit::FFmpegSession::getStatistics() { return _statistics; }
+std::shared_ptr<std::list<std::shared_ptr<ffmpegkit::Statistics>>> ffmpegkit::FFmpegSession::getStatistics() {
+    std::lock_guard<std::mutex> lock(_statisticsMutex);
+    return std::make_shared<std::list<std::shared_ptr<ffmpegkit::Statistics>>>(_statistics);
+}
 
 std::shared_ptr<ffmpegkit::Statistics> ffmpegkit::FFmpegSession::getLastReceivedStatistics() {
-    if (_statistics->size() > 0) {
-        return _statistics->back();
+    std::lock_guard<std::mutex> lock(_statisticsMutex);
+    if (_statistics.size() > 0) {
+        return _statistics.back();
     } else {
         return nullptr;
     }
 }
 
-void ffmpegkit::FFmpegSession::addStatistics(const std::shared_ptr<ffmpegkit::Statistics> statistics) { _statistics->push_back(statistics); }
+void ffmpegkit::FFmpegSession::addStatistics(const std::shared_ptr<ffmpegkit::Statistics> statistics) {
+    std::lock_guard<std::mutex> lock(_statisticsMutex);
+    _statistics.push_back(statistics);
+}
 
 bool ffmpegkit::FFmpegSession::isFFmpeg() const { return true; }
 

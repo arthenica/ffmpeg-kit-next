@@ -887,6 +887,10 @@ class FFmpegKitFactory {
         return msg.result ? msg.result.data : null;
     }
 
+    async ioStreamHasData(handle) {
+        return Boolean((await this._call('ioStreamHasData', {handle})).result?.hasData);
+    }
+
     async ioClose(handle) {
         await this._call('ioClose', {handle});
     }

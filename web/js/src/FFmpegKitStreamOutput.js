@@ -70,6 +70,12 @@ export class FFmpegKitStreamOutput {
         return getFactory().ioStreamRead(this._handle, maxBytes);
     }
 
+    // Internal, used by the Flutter plugin: whether the stream holds data. read(0)
+    // resolves null both when it does and when nothing is ready yet.
+    _hasData() {
+        return getFactory().ioStreamHasData(this._handle);
+    }
+
     /** @returns {Promise<void>} resolves after the streaming output resources are released. */
     close() {
         return getFactory().ioClose(this._handle);

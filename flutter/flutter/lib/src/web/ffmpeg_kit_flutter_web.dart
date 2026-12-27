@@ -24,6 +24,7 @@
 
 import 'dart:async';
 import 'dart:js_interop';
+import 'dart:math';
 
 import 'package:ffmpeg_kit_next_flutter_platform_interface/ffmpeg_kit_flutter_platform_interface.dart';
 import 'package:flutter/services.dart';
@@ -41,6 +42,10 @@ const int _neverPrintLogs = 4;
 
 /// Poll step while a stream write or read waits for room or data.
 const Duration _streamPollInterval = Duration(milliseconds: 10);
+
+/// The most a single JS write is offered. The JS package copies what it is
+/// given, also the part the stream has no room for.
+const int _streamWriteChunkSize = 256 * 1024;
 
 class FFmpegKitFlutterWeb extends FFmpegKitPlatform {
   FFmpegKitFlutterWeb();
@@ -615,31 +620,47 @@ class FFmpegKitFlutterWeb extends FFmpegKitPlatform {
           .create((extension ?? '').toJS, capacity?.toJS)
           .toDart));
 
-  // The JS write never blocks; like the native plugins, this waits up to
-  // timeoutMs (without a timeout or with a negative one: until room; with 0:
-  // not at all) for the stream to take bytes. A write the JS package rejects,
-  // for example one woken by shutdown, fails with STREAM_INPUT_WRITE_FAILED
-  // and the JS error's message, as on the native plugins.
+  // The JS write never blocks and takes only what fits. Like the native
+  // plugins, this goes on until all bytes are taken, waiting up to timeoutMs
+  // for room each time the stream is full (without a timeout or with a negative
+  // one: without limit; with 0: not at all). It answers the number of bytes
+  // taken, which is smaller when a wait times out or the stream is closed on
+  // the way. A write the JS package rejects before it took any byte, for example
+  // one woken by shutdown, fails with STREAM_INPUT_WRITE_FAILED and the JS
+  // error's message, as on the native plugins.
   @override
   Future<int?> streamInputWrite(String url, Uint8List data, int? timeoutMs) =>
       _run((m) async {
         final input = _ioFor(url, 'Stream input');
         final timeout = _streamTimeout(timeoutMs);
-        final deadline = timeout == null ? null : DateTime.now().add(timeout);
-        final bytes = data.toJS;
+        DateTime? nextDeadline() =>
+            timeout == null ? null : DateTime.now().add(timeout);
+        var deadline = nextDeadline();
+        var written = 0;
         while (true) {
-          final int accepted;
-          try {
-            accepted = (await input.write(bytes).toDart).toDartInt;
-          } catch (e) {
-            if (e is Exception || e is Error) rethrow;
-            throw PlatformException(
-                code: 'STREAM_INPUT_WRITE_FAILED',
-                message: toPlatformException(e).message);
+          final end = min(written + _streamWriteChunkSize, data.length);
+          final bytes = Uint8List.sublistView(data, written, end).toJS;
+          var accepted = 0;
+          while (accepted == 0) {
+            try {
+              accepted = (await input.write(bytes).toDart).toDartInt;
+            } catch (e) {
+              if (e is Exception || e is Error) rethrow;
+              if (written > 0) return written;
+              throw PlatformException(
+                  code: 'STREAM_INPUT_WRITE_FAILED',
+                  message: toPlatformException(e).message);
+            }
+            if (accepted > 0) break;
+            if (data.isEmpty) return 0;
+            if (deadline != null && !DateTime.now().isBefore(deadline)) {
+              return written;
+            }
+            await _streamPoll(deadline);
           }
-          if (accepted > 0 || data.isEmpty) return accepted;
-          if (deadline != null && !DateTime.now().isBefore(deadline)) return 0;
-          await _streamPoll(deadline);
+          written += accepted;
+          if (written >= data.length) return written;
+          deadline = nextDeadline();
         }
       });
 
@@ -665,8 +686,10 @@ class FFmpegKitFlutterWeb extends FFmpegKitPlatform {
   // STREAM_OUTPUT_READ_FAILED and the JS error's message, as on the native
   // plugins. A read still waiting when another call closes the stream ends
   // with an empty array (end of stream), as on the native plugins: close()
-  // removes the URL before the JS package releases the stream, so the check
-  // below runs before any further JS read.
+  // removes the URL before the JS package releases the stream, so the checks
+  // below run before any further JS call. A read of 0 bytes consumes nothing
+  // and answers null once the stream holds data, as on the native plugins; the
+  // JS read answers null in that case too, so the stream is asked.
   @override
   Future<Uint8List?> streamOutputRead(
           String url, int maxBytes, int? timeoutMs) =>
@@ -678,6 +701,10 @@ class FFmpegKitFlutterWeb extends FFmpegKitPlatform {
           final JSUint8Array? chunk;
           try {
             chunk = await output.read(maxBytes.toJS).toDart;
+            if (chunk == null && maxBytes == 0) {
+              if (!_io.containsKey(url)) return Uint8List(0);
+              if ((await output.hasData().toDart).toDart) return null;
+            }
           } catch (e) {
             if (e is Exception || e is Error) rethrow;
             throw PlatformException(

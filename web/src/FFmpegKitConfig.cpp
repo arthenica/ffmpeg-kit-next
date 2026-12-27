@@ -91,6 +91,14 @@ static std::recursive_mutex sessionDeleteListenerMutex;
  * shares the slot.
  */
 static std::atomic<int64_t> sessionMap[SESSION_MAP_SIZE];
+/**
+ * The number of registrations of the session in each slot not yet released.
+ * Guarded by sessionMapMutex, which is the innermost lock: nothing is locked or
+ * called while it is held. It is never destroyed, because workers may still
+ * release sessions at teardown.
+ */
+static int sessionMapCounts[SESSION_MAP_SIZE];
+static auto &sessionMapMutex = *new std::mutex();
 static std::atomic<int> sessionInTransitMessageCountMap[SESSION_MAP_SIZE];
 
 /** Holds callback defined to redirect logs */
@@ -707,22 +715,31 @@ static std::atomic<int64_t> *sessionMapSlot(long sessionId) {
 }
 
 /**
- * Registers a session id to the session map, replacing whatever its slot held.
- * Sessions are registered when they are submitted, not when their execution
- * thread starts, so a cancel or cancel-all sent in between is kept.
+ * Registers a session id to the session map. Sessions are registered when they
+ * are submitted, not when their execution thread starts, so a cancel or
+ * cancel-all sent in between is kept. A session that is still registered, because
+ * it was submitted more than once, keeps its state and with it a cancel request.
  *
  * @param sessionId session id
  */
 static void registerSessionId(long sessionId) {
     std::atomic<int64_t> *slot = sessionMapSlot(sessionId);
-    if (slot != nullptr) {
+    if (slot == nullptr) {
+        return;
+    }
+    int &count = sessionMapCounts[slot - sessionMap];
+    std::lock_guard<std::mutex> lock(sessionMapMutex);
+    if (count > 0 && (std::atomic_load(slot) & ~SessionMapStateMask) == sessionMapEntry(sessionId, 0)) {
+        count++;
+    } else {
+        count = 1;
         std::atomic_store(slot, sessionMapEntry(sessionId, SessionMapRunning));
     }
 }
 
 /**
- * Removes a session id from the session map. A slot that another session has
- * claimed since is left untouched.
+ * Releases one registration of a session id. The last one frees the slot. A slot
+ * that another session has claimed since is left untouched.
  *
  * @param sessionId session id
  */
@@ -731,10 +748,39 @@ static void removeSession(long sessionId) {
     if (slot == nullptr) {
         return;
     }
-    int64_t entry = std::atomic_load(slot);
-    while ((entry & ~SessionMapStateMask) == sessionMapEntry(sessionId, 0) && !std::atomic_compare_exchange_weak(slot, &entry, (int64_t)0)) {
+    int &count = sessionMapCounts[slot - sessionMap];
+    std::lock_guard<std::mutex> lock(sessionMapMutex);
+    if (count > 0 && (std::atomic_load(slot) & ~SessionMapStateMask) == sessionMapEntry(sessionId, 0) && --count == 0) {
+        std::atomic_store(slot, (int64_t)0);
     }
 }
+
+namespace {
+
+/**
+ * Releases a registration that its creator has just made with registerSessionId,
+ * once: when release() is called, or else when it goes out of scope.
+ */
+class SessionRegistration {
+  public:
+    explicit SessionRegistration(long sessionId) : sessionId(sessionId), held(true) {}
+    ~SessionRegistration() { release(); }
+    SessionRegistration(const SessionRegistration &) = delete;
+    SessionRegistration &operator=(const SessionRegistration &) = delete;
+
+    void release() {
+        if (held) {
+            held = false;
+            removeSession(sessionId);
+        }
+    }
+
+  private:
+    const long sessionId;
+    bool held;
+};
+
+} // namespace
 
 #ifdef __cplusplus
 extern "C" {
@@ -1739,9 +1785,6 @@ static int executeFFmpeg(const long sessionId, const std::shared_ptr<std::list<s
     // RUN
     int returnCode = ffmpeg_execute((arguments->size() + 1), commandCharPArray);
 
-    // ALWAYS REMOVE THE ID FROM THE MAP
-    removeSession(sessionId);
-
     // CLEANUP
     av_free(commandCharPArray[0]);
     av_free(commandCharPArray);
@@ -1785,9 +1828,6 @@ int executeFFprobeToBuffer(const long sessionId, const std::shared_ptr<std::list
     int returnCode = ffprobe_execute((arguments->size() + 1), commandCharPArray);
 
     ffprobe_set_media_information_buffer(NULL);
-
-    // ALWAYS REMOVE THE ID FROM THE MAP
-    removeSession(sessionId);
 
     // CLEANUP
     av_free(commandCharPArray[0]);
@@ -2342,6 +2382,25 @@ std::shared_ptr<std::vector<uint8_t>> ffmpegkit::FFmpegKitConfig::readFFmpegKitS
     return result;
 }
 
+/**
+ * Tells whether an output stream holds data, without consuming it. Used only by
+ * the JavaScript bindings.
+ */
+bool ffkit_stream_output_has_data(const long streamId) {
+    bool hasData = false;
+
+    pthread_mutex_lock(&ffkitStreamRegistryMutex);
+    FFKitStreamResource *resource = ffkit_stream_find_locked(streamId);
+    if (resource != NULL && resource->type == FFKIT_RESOURCE_OUTPUT) {
+        pthread_mutex_lock(&resource->mutex);
+        hasData = resource->size > 0;
+        pthread_mutex_unlock(&resource->mutex);
+    }
+    pthread_mutex_unlock(&ffkitStreamRegistryMutex);
+
+    return hasData;
+}
+
 void ffmpegkit::FFmpegKitConfig::closeFFmpegKitStreamInput(const long streamId) {
     FFKitStreamResource *resource;
 
@@ -2412,31 +2471,37 @@ std::string ffmpegkit::FFmpegKitConfig::getBuildDate() {
 
 int ffmpegkit::FFmpegKitConfig::setEnvironmentVariable(const std::string &variableName, const std::string &variableValue) { return setenv(variableName.c_str(), variableValue.c_str(), true); }
 
-static void runFFmpegSession(const std::shared_ptr<ffmpegkit::FFmpegSession> ffmpegSession) {
+static void runFFmpegSession(const std::shared_ptr<ffmpegkit::FFmpegSession> ffmpegSession, SessionRegistration &registration) {
     ffmpegSession->startRunning();
 
     try {
         int returnCode = executeFFmpeg(ffmpegSession->getSessionId(), ffmpegSession->getArguments());
+        // Released before the session is seen as ended, so that it can be submitted afresh.
+        registration.release();
         ffmpegSession->complete(std::make_shared<ffmpegkit::ReturnCode>(returnCode));
     } catch (const std::exception &exception) {
+        registration.release();
         ffmpegSession->fail(exception.what());
         std::cout << "FFmpeg execute failed: " << ffmpegkit::FFmpegKitConfig::argumentsToString(ffmpegSession->getArguments()) << "." << exception.what() << std::endl;
     }
 }
 
-static void runFFprobeSession(const std::shared_ptr<ffmpegkit::FFprobeSession> ffprobeSession) {
+static void runFFprobeSession(const std::shared_ptr<ffmpegkit::FFprobeSession> ffprobeSession, SessionRegistration &registration) {
     ffprobeSession->startRunning();
 
     try {
         int returnCode = executeFFprobe(ffprobeSession->getSessionId(), ffprobeSession->getArguments());
+        // Released before the session is seen as ended, so that it can be submitted afresh.
+        registration.release();
         ffprobeSession->complete(std::make_shared<ffmpegkit::ReturnCode>(returnCode));
     } catch (const std::exception &exception) {
+        registration.release();
         ffprobeSession->fail(exception.what());
         std::cout << "FFprobe execute failed: " << ffmpegkit::FFmpegKitConfig::argumentsToString(ffprobeSession->getArguments()) << "." << exception.what() << std::endl;
     }
 }
 
-static void runMediaInformationSession(const std::shared_ptr<ffmpegkit::MediaInformationSession> mediaInformationSession, const int waitTimeout) {
+static void runMediaInformationSession(const std::shared_ptr<ffmpegkit::MediaInformationSession> mediaInformationSession, const int waitTimeout, SessionRegistration &registration) {
     mediaInformationSession->startRunning();
 
     AVBPrint mediaInformationBuffer;
@@ -2444,6 +2509,7 @@ static void runMediaInformationSession(const std::shared_ptr<ffmpegkit::MediaInf
     try {
         int returnCodeValue = executeFFprobeToBuffer(mediaInformationSession->getSessionId(), mediaInformationSession->getArguments(), &mediaInformationBuffer);
         auto returnCode = std::make_shared<ffmpegkit::ReturnCode>(returnCodeValue);
+        registration.release();
         mediaInformationSession->complete(returnCode);
 
         // NOTE: waitTimeout is retained for API compatibility but is no longer
@@ -2458,6 +2524,7 @@ static void runMediaInformationSession(const std::shared_ptr<ffmpegkit::MediaInf
         av_bprint_finalize(&mediaInformationBuffer, NULL);
     } catch (const std::exception &exception) {
         av_bprint_finalize(&mediaInformationBuffer, NULL);
+        registration.release();
         mediaInformationSession->fail(exception.what());
         std::cout << "Get media information execute failed: " << ffmpegkit::FFmpegKitConfig::argumentsToString(mediaInformationSession->getArguments()) << "." << exception.what() << std::endl;
     }
@@ -2554,16 +2621,6 @@ struct ExecutionEnd {
     ~ExecutionEnd() { endExecution(); }
 };
 
-/**
- * Keeps a session registered for cancellation until it goes out of scope. The
- * registration is made by the caller: right here for a synchronous execution,
- * at submission for an asynchronous one.
- */
-struct SessionRegistration {
-    const long sessionId;
-    ~SessionRegistration() { removeSession(sessionId); }
-};
-
 void ffmpegkit::FFmpegKitConfig::ffmpegExecute(const std::shared_ptr<ffmpegkit::FFmpegSession> ffmpegSession) {
     if (!beginExecution()) {
         rejectSession(ffmpegSession);
@@ -2571,8 +2628,8 @@ void ffmpegkit::FFmpegKitConfig::ffmpegExecute(const std::shared_ptr<ffmpegkit::
     }
     ExecutionEnd executionEnd;
     registerSessionId(ffmpegSession->getSessionId());
-    SessionRegistration registration{ffmpegSession->getSessionId()};
-    runFFmpegSession(ffmpegSession);
+    SessionRegistration registration(ffmpegSession->getSessionId());
+    runFFmpegSession(ffmpegSession, registration);
 }
 
 void ffmpegkit::FFmpegKitConfig::ffprobeExecute(const std::shared_ptr<ffmpegkit::FFprobeSession> ffprobeSession) {
@@ -2582,8 +2639,8 @@ void ffmpegkit::FFmpegKitConfig::ffprobeExecute(const std::shared_ptr<ffmpegkit:
     }
     ExecutionEnd executionEnd;
     registerSessionId(ffprobeSession->getSessionId());
-    SessionRegistration registration{ffprobeSession->getSessionId()};
-    runFFprobeSession(ffprobeSession);
+    SessionRegistration registration(ffprobeSession->getSessionId());
+    runFFprobeSession(ffprobeSession, registration);
 }
 
 void ffmpegkit::FFmpegKitConfig::getMediaInformationExecute(const std::shared_ptr<ffmpegkit::MediaInformationSession> mediaInformationSession, const int waitTimeout) {
@@ -2593,8 +2650,8 @@ void ffmpegkit::FFmpegKitConfig::getMediaInformationExecute(const std::shared_pt
     }
     ExecutionEnd executionEnd;
     registerSessionId(mediaInformationSession->getSessionId());
-    SessionRegistration registration{mediaInformationSession->getSessionId()};
-    runMediaInformationSession(mediaInformationSession, waitTimeout);
+    SessionRegistration registration(mediaInformationSession->getSessionId());
+    runMediaInformationSession(mediaInformationSession, waitTimeout, registration);
 }
 
 /**
@@ -2602,8 +2659,12 @@ void ffmpegkit::FFmpegKitConfig::getMediaInformationExecute(const std::shared_pt
  * session under the shutdown lock; one served late only rejects and releases.
  *
  * The session is registered for cancellation here, when it is submitted, under
- * the same lock that admits it. The caller already reports it as running, so a
- * cancel or cancel-all sent before the worker thread starts must still reach it.
+ * the same lock that admits it, so a cancel or cancel-all sent before the worker
+ * thread starts still reaches it.
+ *
+ * Every submission holds one registration until its run has ended. It is released
+ * before the session is marked ended, and so before the complete callbacks: a
+ * session seen as ended, or submitted again from its own callback, starts fresh.
  */
 template <typename SessionType, typename Execute> static void submitAsyncExecution(const std::shared_ptr<SessionType> &session, Execute execute) {
     const long sessionId = session->getSessionId();
@@ -2623,8 +2684,6 @@ template <typename SessionType, typename Execute> static void submitAsyncExecuti
     std::shared_ptr<SessionType> workerSession = session;
     try {
         std::thread([workerSession, execute, sessionId]() mutable {
-            // The session leaves the map however the worker ends.
-            SessionRegistration registration{sessionId};
             LibraryState state;
             bool counted;
             {
@@ -2647,10 +2706,16 @@ template <typename SessionType, typename Execute> static void submitAsyncExecuti
             } work{counted};
             // Release before the counted execution ends, including on exception.
             std::shared_ptr<SessionType> heldSession = std::move(workerSession);
-            if (state == LibraryRunning) {
-                execute(heldSession);
-            } else {
-                rejectSession(heldSession);
+            {
+                // Released by the run before it ends the session, and here at
+                // the latest, before the complete callbacks.
+                SessionRegistration registration(sessionId);
+                if (state == LibraryRunning) {
+                    execute(heldSession, registration);
+                } else {
+                    registration.release();
+                    rejectSession(heldSession);
+                }
             }
             if (counted) {
                 notifySessionComplete(heldSession);
@@ -2670,7 +2735,7 @@ void ffmpegkit::FFmpegKitConfig::asyncFFmpegExecute(const std::shared_ptr<ffmpeg
 void ffmpegkit::FFmpegKitConfig::asyncFFprobeExecute(const std::shared_ptr<ffmpegkit::FFprobeSession> ffprobeSession) { submitAsyncExecution(ffprobeSession, runFFprobeSession); }
 
 void ffmpegkit::FFmpegKitConfig::asyncGetMediaInformationExecute(const std::shared_ptr<ffmpegkit::MediaInformationSession> mediaInformationSession, const int waitTimeout) {
-    submitAsyncExecution(mediaInformationSession, [waitTimeout](std::shared_ptr<ffmpegkit::MediaInformationSession> session) { runMediaInformationSession(session, waitTimeout); });
+    submitAsyncExecution(mediaInformationSession, [waitTimeout](std::shared_ptr<ffmpegkit::MediaInformationSession> session, SessionRegistration &registration) { runMediaInformationSession(session, waitTimeout, registration); });
 }
 
 void ffmpegkit::FFmpegKitConfig::enableLogCallback(const ffmpegkit::LogCallback callback) {

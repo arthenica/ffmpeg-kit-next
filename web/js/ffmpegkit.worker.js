@@ -1422,6 +1422,11 @@ self.onmessage = async (event) => {
         postMessage({ id, type: MSG_RESULT, result: { data } }, data ? [data.buffer] : []);
         break;
       }
+      case 'ioStreamHasData': {
+        const hasData = Module._ffmpegkitStreamOutputHasData(requireIoObject(args.handle));
+        postMessage({ id, type: MSG_RESULT, result: { hasData } });
+        break;
+      }
       // Idempotent on purpose: closing twice, or closing a handle from a terminated
       // runtime, must not throw.
       case 'ioClose': {

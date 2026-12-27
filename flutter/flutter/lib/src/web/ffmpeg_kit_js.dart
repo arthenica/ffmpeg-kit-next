@@ -231,6 +231,10 @@ extension type IoJs._(JSObject _) implements JSObject {
   external JSPromise<JSUint8Array> toByteArray();
   external JSPromise<JSNumber> write(JSUint8Array data);
   external JSPromise<JSUint8Array?> read(JSNumber maxBytes);
+
+  /// Internal to the JS package: whether an output stream holds data.
+  @JS('_hasData')
+  external JSPromise<JSBoolean> hasData();
   external JSPromise<JSAny?> closeInput();
   external JSPromise<JSAny?> close();
 }
