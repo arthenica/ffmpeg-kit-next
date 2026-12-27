@@ -755,7 +755,7 @@ static void ffkit_stream_wake_sessions();
  * The execute functions register once more around the run itself.
  *
  * The fence makes the registration visible to a thread that afterwards sees the
- * session running, whose state is a plain field, and then cancels it.
+ * session running and then cancels it.
  *
  * @param sessionId session id
  */

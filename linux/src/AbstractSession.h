@@ -21,6 +21,8 @@
 #define FFMPEG_KIT_ABSTRACT_SESSION_H
 
 #include "Session.h"
+#include <atomic>
+#include <mutex>
 
 namespace ffmpegkit {
 
@@ -116,6 +118,8 @@ class AbstractSession : public Session,
      * asynchronous messages that are not delivered yet, this method waits for
      * them until the given timeout.
      *
+     * The returned list is a copy. It does not change when new log entries arrive.
+     *
      * @param waitTimeout wait timeout for asynchronous messages in milliseconds
      * @return list of log entries generated for this session
      */
@@ -126,6 +130,8 @@ class AbstractSession : public Session,
      * asynchronous messages that are not delivered yet, this method waits for
      * them.
      *
+     * The returned list is a copy. It does not change when new log entries arrive.
+     *
      * @return list of log entries generated for this session
      */
     std::shared_ptr<std::list<std::shared_ptr<ffmpegkit::Log>>> getAllLogs() const override;
@@ -134,6 +140,8 @@ class AbstractSession : public Session,
      * Returns all log entries delivered for this session. Note that if there
      * are asynchronous messages that are not delivered yet, this method will
      * not wait for them and will return immediately.
+     *
+     * The returned list is a copy. It does not change when new log entries arrive.
      *
      * @return list of log entries received for this session
      */
@@ -287,13 +295,14 @@ class AbstractSession : public Session,
     const long _sessionId;
     ffmpegkit::LogCallback _logCallback;
     std::chrono::time_point<std::chrono::system_clock> _createTime;
-    std::chrono::time_point<std::chrono::system_clock> _startTime;
-    std::chrono::time_point<std::chrono::system_clock> _endTime;
+    std::atomic<std::chrono::time_point<std::chrono::system_clock>> _startTime;
+    std::atomic<std::chrono::time_point<std::chrono::system_clock>> _endTime;
     std::shared_ptr<std::list<std::string>> _arguments;
-    std::shared_ptr<std::list<std::shared_ptr<ffmpegkit::Log>>> _logs;
-    SessionState _state;
-    std::shared_ptr<ffmpegkit::ReturnCode> _returnCode;
-    std::string _failStackTrace;
+    std::list<std::shared_ptr<ffmpegkit::Log>> _logs;
+    mutable std::mutex _logsMutex; // guards _logs
+    std::atomic<SessionState> _state;
+    std::shared_ptr<ffmpegkit::ReturnCode> _returnCode; // accessed only with std::atomic_load and std::atomic_store
+    std::shared_ptr<const std::string> _failStackTrace; // accessed only with std::atomic_load and std::atomic_store
     LogRedirectionStrategy _logRedirectionStrategy;
 };
 

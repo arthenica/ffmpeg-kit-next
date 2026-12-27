@@ -34,8 +34,8 @@ static std::atomic<long> sessionIdGenerator(1);
 extern void addSessionToSessionHistory(const std::shared_ptr<ffmpegkit::internal::Session> session);
 
 ffmpegkit::internal::AbstractSession::AbstractSession(const std::list<std::string> &arguments, const ffmpegkit::internal::LogCallback logCallback, const LogRedirectionStrategy logRedirectionStrategy)
-    : _arguments{std::make_shared<std::list<std::string>>(arguments)}, _sessionId{sessionIdGenerator++}, _logCallback{logCallback}, _createTime{std::chrono::system_clock::now()}, _logs{std::make_shared<std::list<std::shared_ptr<ffmpegkit::internal::Log>>>()}, _state{SessionStateCreated},
-      _returnCode{nullptr}, _logRedirectionStrategy{logRedirectionStrategy} {}
+    : _arguments{std::make_shared<std::list<std::string>>(arguments)}, _sessionId{sessionIdGenerator++}, _logCallback{logCallback}, _createTime{std::chrono::system_clock::now()}, _startTime{std::chrono::time_point<std::chrono::system_clock>()}, _endTime{std::chrono::time_point<std::chrono::system_clock>()}, _state{SessionStateCreated}, _returnCode{nullptr},
+      _failStackTrace{nullptr}, _logRedirectionStrategy{logRedirectionStrategy} {}
 
 void ffmpegkit::internal::AbstractSession::waitForAsynchronousMessagesInTransmit(const int timeout) const {
     std::mutex mutex;
@@ -90,7 +90,10 @@ std::shared_ptr<std::list<std::shared_ptr<ffmpegkit::internal::Log>>> ffmpegkit:
 }
 std::shared_ptr<std::list<std::shared_ptr<ffmpegkit::internal::Log>>> ffmpegkit::internal::AbstractSession::getAllLogs() const { return this->getAllLogsWithTimeout(ffmpegkit::internal::AbstractSession::DefaultTimeoutForAsynchronousMessagesInTransmit); }
 
-std::shared_ptr<std::list<std::shared_ptr<ffmpegkit::internal::Log>>> ffmpegkit::internal::AbstractSession::getLogs() const { return _logs; }
+std::shared_ptr<std::list<std::shared_ptr<ffmpegkit::internal::Log>>> ffmpegkit::internal::AbstractSession::getLogs() const {
+    std::lock_guard<std::mutex> lock(_logsMutex);
+    return std::make_shared<std::list<std::shared_ptr<ffmpegkit::internal::Log>>>(_logs);
+}
 
 std::string ffmpegkit::internal::AbstractSession::getAllLogsAsStringWithTimeout(const int waitTimeout) const {
     this->waitForAsynchronousMessagesInTransmit(waitTimeout);
@@ -108,8 +111,9 @@ std::string ffmpegkit::internal::AbstractSession::getAllLogsAsString() const { r
 
 std::string ffmpegkit::internal::AbstractSession::getLogsAsString() const {
     std::string concatenatedString;
+    std::lock_guard<std::mutex> lock(_logsMutex);
 
-    std::for_each(_logs->cbegin(), _logs->cend(), [&](std::shared_ptr<ffmpegkit::internal::Log> log) { concatenatedString.append(log->getMessage()); });
+    std::for_each(_logs.cbegin(), _logs.cend(), [&](const std::shared_ptr<ffmpegkit::internal::Log> &log) { concatenatedString.append(log->getMessage()); });
 
     return concatenatedString;
 }
@@ -122,17 +126,21 @@ ffmpegkit::internal::SessionState ffmpegkit::internal::AbstractSession::getState
     return _state;
 }
 
-std::shared_ptr<ffmpegkit::internal::ReturnCode> ffmpegkit::internal::AbstractSession::getReturnCode() const { return _returnCode; }
+std::shared_ptr<ffmpegkit::internal::ReturnCode> ffmpegkit::internal::AbstractSession::getReturnCode() const { return std::atomic_load(&_returnCode); }
 
 std::string ffmpegkit::internal::AbstractSession::getFailStackTrace() const {
-    return _failStackTrace;
+    const std::shared_ptr<const std::string> failStackTrace = std::atomic_load(&_failStackTrace);
+    return failStackTrace == nullptr ? std::string() : *failStackTrace;
 }
 
 ffmpegkit::internal::LogRedirectionStrategy ffmpegkit::internal::AbstractSession::getLogRedirectionStrategy() const { return _logRedirectionStrategy; }
 
 bool ffmpegkit::internal::AbstractSession::thereAreAsynchronousMessagesInTransmit() const { return (FFmpegKitConfig::messagesInTransmit(_sessionId) > 0); }
 
-void ffmpegkit::internal::AbstractSession::addLog(const std::shared_ptr<ffmpegkit::internal::Log> log) { _logs->push_back(log); }
+void ffmpegkit::internal::AbstractSession::addLog(const std::shared_ptr<ffmpegkit::internal::Log> log) {
+    std::lock_guard<std::mutex> lock(_logsMutex);
+    _logs.push_back(log);
+}
 
 void ffmpegkit::internal::AbstractSession::startRunning() {
     _state = SessionStateRunning;
@@ -140,13 +148,13 @@ void ffmpegkit::internal::AbstractSession::startRunning() {
 }
 
 void ffmpegkit::internal::AbstractSession::complete(const std::shared_ptr<ffmpegkit::internal::ReturnCode> returnCode) {
-    _returnCode = returnCode;
+    std::atomic_store(&_returnCode, returnCode);
     _state = SessionStateCompleted;
     _endTime = std::chrono::system_clock::now();
 }
 
 void ffmpegkit::internal::AbstractSession::fail(const char *error) {
-    _failStackTrace = error;
+    std::atomic_store(&_failStackTrace, std::shared_ptr<const std::string>(std::make_shared<std::string>(error)));
     _state = SessionStateFailed;
     _endTime = std::chrono::system_clock::now();
 }

@@ -36,8 +36,12 @@ cmake -Wno-dev \
   -DSDL_TRAY=OFF \
   -DSDL_DISKAUDIO=OFF || return 1
 
-make -j$(get_cpu_count) || return 1
+# SDL PASSES ITS KHRONOS HEADERS AS ONE JOINED ARGUMENT, -idirafter<path>. MSYS2
+# CONVERTS IT INTO A BROKEN PATH WHEN make STARTS THE NATIVE COMPILER, SO KEEP IT AS IS
+SDL_ARG_CONV_EXCL="${MSYS2_ARG_CONV_EXCL:+${MSYS2_ARG_CONV_EXCL};}-idirafter"
 
-make install || return 1
+MSYS2_ARG_CONV_EXCL="${SDL_ARG_CONV_EXCL}" make -j$(get_cpu_count) || return 1
+
+MSYS2_ARG_CONV_EXCL="${SDL_ARG_CONV_EXCL}" make install || return 1
 
 copy_and_update_path "${LIB_INSTALL_PREFIX}/lib/pkgconfig/sdl3.pc" "${INSTALL_PKG_CONFIG_DIR}" || return 1

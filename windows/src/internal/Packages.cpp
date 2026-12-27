@@ -68,6 +68,7 @@ std::shared_ptr<std::set<std::string>> ffmpegkit::internal::Packages::getExterna
         "snappy",
         "soxr",
         "speex",
+        "srt",
         "tesseract",
         "twolame",
         "vvenc",

@@ -98,6 +98,8 @@ class Session {
      * asynchronous messages that are not delivered yet, this method waits for
      * them until the given timeout.
      *
+     * The returned list is a copy. It does not change when new log entries arrive.
+     *
      * @param waitTimeout wait timeout for asynchronous messages in milliseconds
      * @return list of log entries generated for this session
      */
@@ -108,6 +110,8 @@ class Session {
      * asynchronous messages that are not delivered yet, this method waits for
      * them.
      *
+     * The returned list is a copy. It does not change when new log entries arrive.
+     *
      * @return list of log entries generated for this session
      */
     virtual std::shared_ptr<std::list<std::shared_ptr<ffmpegkit::Log>>> getAllLogs() const = 0;
@@ -116,6 +120,8 @@ class Session {
      * Returns all log entries delivered for this session. Note that if there
      * are asynchronous messages that are not delivered yet, this method will
      * not wait for them and will return immediately.
+     *
+     * The returned list is a copy. It does not change when new log entries arrive.
      *
      * @return list of log entries received for this session
      */

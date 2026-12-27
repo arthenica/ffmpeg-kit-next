@@ -110,6 +110,8 @@ class FFmpegSession : public AbstractSession {
      * Returns all statistics entries generated for this session, waiting for
      * the given timeout.
      *
+     * The returned list is a copy. It does not change when new statistics arrive.
+     *
      * @param waitTimeout wait timeout for statistics in milliseconds
      * @return list of statistics entries
      */
@@ -118,12 +120,16 @@ class FFmpegSession : public AbstractSession {
     /**
      * Returns all statistics entries generated for this session.
      *
+     * The returned list is a copy. It does not change when new statistics arrive.
+     *
      * @return list of statistics entries
      */
     std::shared_ptr<std::list<std::shared_ptr<ffmpegkit::Statistics>>> getAllStatistics() { return ffmpegkit::detail::takeStatisticsList(ffk_ffmpeg_session_get_all_statistics(handle())); }
 
     /**
      * Returns all statistics entries delivered for this session so far.
+     *
+     * The returned list is a copy. It does not change when new statistics arrive.
      *
      * @return list of statistics entries
      */

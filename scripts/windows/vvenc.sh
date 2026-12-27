@@ -40,10 +40,15 @@ make -j$(get_cpu_count) || return 1
 
 make install || return 1
 
-if [[ -f "${LIB_INSTALL_PREFIX}/lib/pkgconfig/libvvenc.pc" ]]; then
-  copy_and_update_path "${LIB_INSTALL_PREFIX}/lib/pkgconfig/libvvenc.pc" "${INSTALL_PKG_CONFIG_DIR}" || return 1
-elif [[ -f "${LIB_INSTALL_PREFIX}/lib64/pkgconfig/libvvenc.pc" ]]; then
-  copy_and_update_path "${LIB_INSTALL_PREFIX}/lib64/pkgconfig/libvvenc.pc" "${INSTALL_PKG_CONFIG_DIR}" || return 1
-else
-  return 1
+VVENC_PACKAGE_CONFIG="${LIB_INSTALL_PREFIX}/lib/pkgconfig/libvvenc.pc"
+if [[ ! -f "${VVENC_PACKAGE_CONFIG}" ]]; then
+  VVENC_PACKAGE_CONFIG="${LIB_INSTALL_PREFIX}/lib64/pkgconfig/libvvenc.pc"
 fi
+[[ -f "${VVENC_PACKAGE_CONFIG}" ]] || return 1
+
+# VVENC LISTS THE IMPLICIT LINK LIBRARIES OF THE COMPILER. ffmpeg.sh PUTS THEM BEFORE
+# THE OBJECT FILES, WHERE -lmingw32 BRINGS ITS OWN main() AND BREAKS LINKING. THE
+# COMPILER ADDS THAT LIBRARY BY ITSELF
+${SED_INLINE} -E -e ':a' -e 's/[[:space:]]+-lmingw32([[:space:]]|$)/\1/' -e 'ta' "${VVENC_PACKAGE_CONFIG}" || return 1
+
+copy_and_update_path "${VVENC_PACKAGE_CONFIG}" "${INSTALL_PKG_CONFIG_DIR}" || return 1

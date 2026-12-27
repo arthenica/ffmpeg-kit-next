@@ -48,9 +48,9 @@ struct ffmpegkit::MediaInformationSession::PublicMediaInformationSession : publi
 ffmpegkit::MediaInformationSession::MediaInformationSession(const std::list<std::string> &arguments, ffmpegkit::MediaInformationSessionCompleteCallback completeCallback, ffmpegkit::LogCallback logCallback)
     : ffmpegkit::AbstractSession(arguments, logCallback, ffmpegkit::LogRedirectionStrategyNeverPrintLogs), _completeCallback{completeCallback}, _mediaInformation{nullptr} {}
 
-std::shared_ptr<ffmpegkit::MediaInformation> ffmpegkit::MediaInformationSession::getMediaInformation() { return _mediaInformation; }
+std::shared_ptr<ffmpegkit::MediaInformation> ffmpegkit::MediaInformationSession::getMediaInformation() { return std::atomic_load(&_mediaInformation); }
 
-void ffmpegkit::MediaInformationSession::setMediaInformation(const std::shared_ptr<ffmpegkit::MediaInformation> mediaInformation) { _mediaInformation = mediaInformation; }
+void ffmpegkit::MediaInformationSession::setMediaInformation(const std::shared_ptr<ffmpegkit::MediaInformation> mediaInformation) { std::atomic_store(&_mediaInformation, mediaInformation); }
 
 ffmpegkit::MediaInformationSessionCompleteCallback ffmpegkit::MediaInformationSession::getCompleteCallback() { return _completeCallback; }
 
