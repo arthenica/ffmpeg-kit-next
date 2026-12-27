@@ -625,7 +625,10 @@ class FFmpegKitFlutterWeb extends FFmpegKitPlatform {
   // for room each time the stream is full (without a timeout or with a negative
   // one: without limit; with 0: not at all). It answers the number of bytes
   // taken, which is smaller when a wait times out or the stream is closed on
-  // the way. A write the JS package rejects before it took any byte, for example
+  // the way. The first attempt offers all bytes, so that a call made before this
+  // one completes cannot get between them while the stream has room for all;
+  // later attempts offer a part, because each one copies what it offers.
+  // A write the JS package rejects before it took any byte, for example
   // one woken by shutdown, fails with STREAM_INPUT_WRITE_FAILED and the JS
   // error's message, as on the native plugins.
   @override
@@ -637,13 +640,12 @@ class FFmpegKitFlutterWeb extends FFmpegKitPlatform {
             timeout == null ? null : DateTime.now().add(timeout);
         var deadline = nextDeadline();
         var written = 0;
+        var offered = data;
         while (true) {
-          final end = min(written + _streamWriteChunkSize, data.length);
-          final bytes = Uint8List.sublistView(data, written, end).toJS;
           var accepted = 0;
           while (accepted == 0) {
             try {
-              accepted = (await input.write(bytes).toDart).toDartInt;
+              accepted = (await input.write(offered.toJS).toDart).toDartInt;
             } catch (e) {
               if (e is Exception || e is Error) rethrow;
               if (written > 0) return written;
@@ -653,6 +655,7 @@ class FFmpegKitFlutterWeb extends FFmpegKitPlatform {
             }
             if (accepted > 0) break;
             if (data.isEmpty) return 0;
+            offered = _nextWritePart(data, written);
             if (deadline != null && !DateTime.now().isBefore(deadline)) {
               return written;
             }
@@ -660,9 +663,14 @@ class FFmpegKitFlutterWeb extends FFmpegKitPlatform {
           }
           written += accepted;
           if (written >= data.length) return written;
+          offered = _nextWritePart(data, written);
           deadline = nextDeadline();
         }
       });
+
+  static Uint8List _nextWritePart(Uint8List data, int written) =>
+      Uint8List.sublistView(data, written,
+          min(written + _streamWriteChunkSize, data.length));
 
   @override
   Future<void> streamInputCloseInput(String url) => _run((m) async {
