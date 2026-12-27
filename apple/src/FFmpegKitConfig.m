@@ -572,9 +572,9 @@ static void ffkit_stream_wake_sessions(void);
  * kept and covers this run too. Every registration needs exactly one
  * removeSession call.
  *
- * The session state is a plain field. The fence here and the one a cancel
- * starts with make sure that a thread that has seen the session RUNNING also
- * sees its registration.
+ * The session state gives no ordering by itself. The fence here and the one a
+ * cancel starts with make sure that a thread that has seen the session RUNNING
+ * also sees its registration.
  *
  * @param sessionId session id
  */
