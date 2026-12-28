@@ -45,6 +45,12 @@ fi
 # REGENERATE BUILD FILES IF NECESSARY OR REQUESTED
 if [[ ! -f "${BASEDIR}"/src/"${LIB_NAME}"/configure ]] || [[ ${RECONF_gnutls} -eq 1 ]]; then
   git submodule update --init gnulib || return 1
+
+  # Newer autopoint treats AM_GNU_GETTEXT_VERSION and the guarded
+  # AM_GNU_GETTEXT_REQUIRE_VERSION compatibility block as duplicate version
+  # declarations. Keep the canonical AM_GNU_GETTEXT_VERSION line.
+  ${SED_INLINE} '/^m4_ifdef(\[AM_GNU_GETTEXT_REQUIRE_VERSION\],\[$/,/^])$/d' ./configure.ac || return 1
+
   ./bootstrap --skip-po --no-git --gnulib-srcdir=gnulib || return 1
   # PATCH TIMEZONE_T USAGE TO AVOID BUILD FAILURES REGARDING TIMEZONE_T DEFINITIONS
   perl -0pi -e 's/# if defined _GNU_SOURCE && \@GNULIB_TIME_RZ\@ && ! \@HAVE_TIMEZONE_T\@/# if defined _GNU_SOURCE \&\& \@GNULIB_TIME_RZ\@ \&\& (! \@HAVE_TIMEZONE_T\@ || (defined __ANDROID__ \&\& __ANDROID_API__ < 35))/g; s/typedef struct tm_zone \*timezone_t;/#  if \@HAVE_TIMEZONE_T\@ \&\& defined __ANDROID__\ntypedef struct tm_zone *rpl_timezone_t;\n#   define timezone_t rpl_timezone_t\n#  else\ntypedef struct tm_zone *timezone_t;\n#  endif/g' src/gl/time.in.h || return 1

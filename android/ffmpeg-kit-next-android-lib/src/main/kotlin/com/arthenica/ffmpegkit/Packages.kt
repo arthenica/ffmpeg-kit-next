@@ -36,6 +36,7 @@ open class Packages {
             "harfbuzz",
             "kvazaar",
             "mp3lame",
+            "libaom",
             "libass",
             "libjxl",
             "liblc3",

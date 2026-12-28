@@ -182,6 +182,7 @@ static int64_t ffkit_max_alloc_size(void) {
 #endif
 }
 
+#ifdef USES_FFMPEG_KIT_PROTOCOLS
 static int ffkit_int64_add_overflow(int64_t left, int64_t right,
                                     int64_t *result) {
     if ((right > 0 && left > INT64_MAX - right) ||
@@ -192,6 +193,7 @@ static int ffkit_int64_add_overflow(int64_t left, int64_t right,
     *result = left + right;
     return 0;
 }
+#endif
 
 typedef struct FFKitMemoryResource {
     int64_t id;
@@ -1113,6 +1115,7 @@ static void ffkit_stream_add(FFKitStreamResource *resource) {
     pthread_mutex_unlock(&ffkitStreamRegistryMutex);
 }
 
+#ifdef USES_FFMPEG_KIT_PROTOCOLS
 static int ffkit_memory_open(int64_t id, int flags, void **opaque) {
     FFKitMemoryResource *resource = NULL;
     FFKitMemoryHandle *handle = NULL;
@@ -1367,6 +1370,7 @@ static int ffkit_stream_open(int64_t id, int flags, void **opaque) {
     *opaque = handle;
     return 0;
 }
+#endif
 
 /**
  * Checks whether the session that waits on a stream was cancelled. A session
@@ -1485,6 +1489,7 @@ static int ffkit_stream_read_bytes(FFKitStreamResource *resource, uint8_t *buf, 
     return bytesRead;
 }
 
+#ifdef USES_FFMPEG_KIT_PROTOCOLS
 static int ffkit_stream_read(void *opaque, unsigned char *buf, int size) {
     FFKitStreamHandle *handle = opaque;
     int eof = 0;
@@ -1544,6 +1549,7 @@ static int ffkit_stream_close(void *opaque) {
 
     return 0;
 }
+#endif
 
 /**
  * Wakes the sessions that wait on a stream, so that one cancelled while blocked
