@@ -562,8 +562,9 @@ public class FFmpegKitReactNativeModule extends NativeFFmpegKitReactNativeModule
           promise.reject("SESSION_NOT_FOUND", "Session not found.");
       } else {
           if (session.isFFmpeg()) {
-              final FFmpegSessionExecuteTask ffmpegSessionExecuteTask = new FFmpegSessionExecuteTask((FFmpegSession)session, promise);
-              asyncExecutorService.submit(ffmpegSessionExecuteTask);
+              final FFmpegSessionExecutor executor = new FFmpegSessionExecutor(asyncExecutorService, () -> promise.resolve(null));
+              FFmpegKitConfig.asyncFFmpegExecute((FFmpegSession)session, executor);
+              executor.endIfRejected();
           } else {
               promise.reject("NOT_FFMPEG_SESSION", "A session is found but it does not have the correct type.");
           }
@@ -1453,6 +1454,9 @@ public class FFmpegKitReactNativeModule extends NativeFFmpegKitReactNativeModule
   }
 
   protected void emitSession(final Session session) {
+    if (FFmpegSessionExecutor.isRunning()) {
+      return;
+    }
     final DeviceEventManagerModule.RCTDeviceEventEmitter jsModule = getReactApplicationContext().getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter.class);
     jsModule.emit(EVENT_COMPLETE_CALLBACK_EVENT, toMap(session));
   }

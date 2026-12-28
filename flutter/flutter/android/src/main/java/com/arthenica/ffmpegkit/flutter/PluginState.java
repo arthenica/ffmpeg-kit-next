@@ -31,6 +31,7 @@ import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
 
 import io.flutter.plugin.common.MethodChannel;
 
@@ -51,12 +52,23 @@ final class PluginState {
         return pending;
     }
 
-    boolean submit(Executor executor, Runnable action, Runnable cancel) {
+    boolean submit(Executor executor, Runnable action, Runnable cancel) { return submit(executor, action, cancel, false); }
+
+    /**
+     * Submits an execution that the native library already counts. The library needs it to run in any case, so
+     * detachment cancels and drains it like running work, also while it still waits for a worker.
+     */
+    void submitExecution(Executor executor, Runnable action, Runnable cancel) {
+        if (!submit(executor, action, cancel, true))
+            throw new RejectedExecutionException("The Flutter plugin has been detached.");
+    }
+
+    private boolean submit(Executor executor, Runnable action, Runnable cancel, boolean started) {
         final Work admitted;
         synchronized (this) {
             if (stopping)
                 return false;
-            admitted = new Work(action, cancel);
+            admitted = new Work(action, cancel, started);
             work.add(admitted);
         }
         try {
@@ -158,16 +170,17 @@ final class PluginState {
         private Runnable cancel;
         private boolean running;
 
-        Work(Runnable action, Runnable cancel) {
+        Work(Runnable action, Runnable cancel, boolean started) {
             this.action = action;
             this.cancel = cancel;
+            this.running = started;
         }
 
         @Override
         public void run() {
             final Runnable claimed;
             synchronized (PluginState.this) {
-                if (stopping || action == null) {
+                if ((stopping && !running) || action == null) {
                     finish();
                     return;
                 }

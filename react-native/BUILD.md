@@ -26,6 +26,16 @@ cd react-native
 ./copy_local_binaries.sh ios
 ```
 
+When several bundles match a platform, for example two iOS deployment targets,
+the script lists them and stops without changing any platform. Name the one to
+copy by its folder name:
+
+```bash
+FFMPEG_KIT_IOS_BUNDLE=bundle-apple-xcframework-ios-15.0 ./copy_local_binaries.sh ios
+```
+
+`FFMPEG_KIT_ANDROID_BUNDLE` does the same for Android.
+
 This places:
 
 | Platform | Destination (git-ignored)      | Referenced by                                |

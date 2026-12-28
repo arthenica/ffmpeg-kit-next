@@ -72,6 +72,10 @@ static NSString *const EVENT_SESSION_DELETED_CALLBACK_EVENT = @"FFmpegKitSession
 
 extern int const AbstractSessionDefaultTimeoutForAsynchronousMessagesInTransmit;
 
+// Set on the queue of an execution that the application waits for. The library calls the completion callbacks on that
+// queue, but the application must not get a completion event for such an execution.
+static char ExecuteQueueKey;
+
 @implementation FFmpegKitReactNativeModule {
   BOOL logsEnabled;
   BOOL statisticsEnabled;
@@ -495,14 +499,24 @@ RCT_EXPORT_METHOD(ignoreSignal:(double)signalValue resolve:(RCTPromiseResolveBlo
     }
 }
 
+// Returns a queue for one execution that the application waits for. The library submits the session on it, so a cancel
+// reaches the session while it still waits, and a block added after that runs when the execution has ended.
+- (dispatch_queue_t)createExecuteQueue {
+    dispatch_queue_t queue = dispatch_queue_create("com.arthenica.ffmpegkit.reactnative.execute", DISPATCH_QUEUE_SERIAL);
+    dispatch_set_target_queue(queue, asyncDispatchQueue);
+    dispatch_queue_set_specific(queue, &ExecuteQueueKey, &ExecuteQueueKey, NULL);
+    return queue;
+}
+
 RCT_EXPORT_METHOD(ffmpegSessionExecute:(double)sessionId resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject) {
     AbstractSession *session = [self findSession:(long)sessionId];
     if (session == nil) {
       reject(@"SESSION_NOT_FOUND", @"Session not found.", nil);
     } else {
         if ([session isFFmpeg]) {
-            dispatch_async(asyncDispatchQueue, ^{
-                [FFmpegKitConfig ffmpegExecute:(FFmpegSession*)session];
+            dispatch_queue_t queue = [self createExecuteQueue];
+            [FFmpegKitConfig asyncFFmpegExecute:(FFmpegSession*)session onDispatchQueue:queue];
+            dispatch_async(queue, ^{
                 resolve(nil);
             });
         } else {
@@ -1055,6 +1069,9 @@ RCT_EXPORT_METHOD(uninit:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejec
 }
 
 - (void)emitSession:(id<Session>)session {
+    if (dispatch_get_specific(&ExecuteQueueKey) != NULL) {
+        return;
+    }
     NSDictionary *dictionary = [FFmpegKitReactNativeModule toSessionDictionary:session];
     dispatch_async(dispatch_get_main_queue(), ^() {
         [self sendEventWithName:EVENT_COMPLETE_CALLBACK_EVENT body:dictionary];

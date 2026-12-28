@@ -32,6 +32,17 @@ cd flutter/flutter
 ./copy_local_binaries.sh web
 ```
 
+When several bundles match a platform, for example two iOS deployment targets,
+the script lists them and stops without changing any platform. Name the one to
+copy by its folder name:
+
+```bash
+FFMPEG_KIT_IOS_BUNDLE=bundle-apple-xcframework-ios-15.0 ./copy_local_binaries.sh ios
+```
+
+`FFMPEG_KIT_ANDROID_BUNDLE` and `FFMPEG_KIT_MACOS_BUNDLE` do the same for Android
+and macOS.
+
 This places:
 
 | Platform | Destination (git-ignored)                                | Referenced by                       |
@@ -61,8 +72,9 @@ of the Flutter package version, and neither needs to be edited into Gradle.
 
 Linux and Windows consume the copied headers and native libraries without a
 release-number requirement. Linux checks for the required headers and shared
-libraries; Windows keeps its CMake imported targets and x64 checks. Rebuild and
-copy the native bundle whenever its sources change.
+libraries; Windows keeps its CMake imported targets and checks that the bundle is
+`x64` or `arm64` and matches the Flutter target. Rebuild and copy the native bundle
+whenever its sources change.
 
 The Apple plugins ship both a CocoaPods podspec and a Swift Package Manager
 `Package.swift` (under `<platform>/ffmpeg_kit_next_flutter/`). Flutter uses the
@@ -72,11 +84,13 @@ Both podspecs read the Flutter package version from `pubspec.yaml`.
 
 ## Consuming the plugin from an app
 
-### Windows x64
+### Windows x64 and arm64
 
-Windows builds require MSYS2 CLANG64, Visual Studio's Desktop development with C++
-workload, and the Windows Flutter SDK. Complete the Windows build and copy steps
-in the one-time setup above before consuming the plugin.
+Windows builds require MSYS2 (`CLANG64` on an x64 host, `CLANGARM64` on an arm64
+host), Visual Studio's Desktop development with C++ workload, and the Windows
+Flutter SDK. The native bundle and the Flutter app must have the same
+architecture; an arm64 bundle can only be built on an arm64 host. Complete the
+Windows build and copy steps in the one-time setup above before consuming the plugin.
 
 The default bundle is LGPL without optional external libraries. It is created
 at `prebuilt/bundle-windows/ffmpeg-kit-next` and copied to the git-ignored
