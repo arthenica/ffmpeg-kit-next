@@ -28,6 +28,11 @@ make distclean 2>/dev/null 1>/dev/null
 
 # REGENERATE BUILD FILES IF NECESSARY OR REQUESTED
 if [[ ! -f "${BASEDIR}"/src/"${LIB_NAME}"/configure ]] || [[ ${RECONF_gnutls} -eq 1 ]]; then
+  # Newer autopoint treats AM_GNU_GETTEXT_VERSION and the guarded
+  # AM_GNU_GETTEXT_REQUIRE_VERSION compatibility block as duplicate version
+  # declarations. Keep the canonical AM_GNU_GETTEXT_VERSION line.
+  ${SED_INLINE} '/^m4_ifdef(\[AM_GNU_GETTEXT_REQUIRE_VERSION\],\[$/,/^])$/d' ./configure.ac || return 1
+
   ./bootstrap --skip-po || return 1
   git submodule update --remote gnulib || return 1
   overwrite_file ./gnulib/lib/fpending.c ./src/gl/fpending.c || return 1

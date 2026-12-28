@@ -61,6 +61,7 @@ static NSMutableArray *supportedExternalLibraries;
     [supportedExternalLibraries addObject:@"snappy"];
     [supportedExternalLibraries addObject:@"soxr"];
     [supportedExternalLibraries addObject:@"speex"];
+    [supportedExternalLibraries addObject:@"srt"];
     [supportedExternalLibraries addObject:@"tesseract"];
     [supportedExternalLibraries addObject:@"twolame"];
     [supportedExternalLibraries addObject:@"vvenc"];

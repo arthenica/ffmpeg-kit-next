@@ -584,7 +584,8 @@ export LDFLAGS="${ARCH_LDFLAGS}${HIGH_PRIORITY_LDFLAGS}${FFMPEG_LDFLAGS} ${LINKE
 
 echo -n -e "\n${LIB_NAME}: "
 
-if [[ -z ${NO_WORKSPACE_CLEANUP_ffmpeg} ]]; then
+# OBJECT FILES OF ANOTHER ARCHITECTURE CAN NOT BE LINKED, SO THEY ARE CLEANED EVEN WHEN CLEANUP IS DISABLED
+if [[ -z ${NO_WORKSPACE_CLEANUP_ffmpeg} ]] || ! grep -qxF "prefix=${FFMPEG_LIBRARY_PATH}" "${BASEDIR}/src/${LIB_NAME}/ffbuild/config.mak" 2>/dev/null; then
   echo -e "INFO: Cleaning workspace for ${LIB_NAME}\n" 1>>"${BASEDIR}"/build.log 2>&1
   make distclean 2>/dev/null 1>/dev/null
 
@@ -595,6 +596,9 @@ if [[ -z ${NO_WORKSPACE_CLEANUP_ffmpeg} ]]; then
   # DELETE SHARED FRAMEWORK WORKAROUNDS
   git checkout "${BASEDIR}/src/ffmpeg/ffbuild" 1>>"${BASEDIR}"/build.log 2>&1
 fi
+
+# THE FRAMEWORK PATH OF THE PREVIOUS BUILD IS ALWAYS REMOVED, BECAUSE IT IS WRITTEN AGAIN BELOW
+git checkout "${BASEDIR}/src/ffmpeg/ffbuild/common.mak" 1>>"${BASEDIR}"/build.log 2>&1
 
 ########################### CUSTOMIZATIONS #######################
 git checkout libavformat/file.c 1>>"${BASEDIR}"/build.log 2>&1
