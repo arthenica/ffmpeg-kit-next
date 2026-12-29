@@ -1261,6 +1261,44 @@ get_macos_version_of_mac_catalyst() {
   echo "${MACOS_VERSION}"
 }
 
+#
+# A plain framework contains all enabled architectures of its platform. It is a simulator framework only when none of them
+# is a device architecture.
+#
+# 1. architecture variant
+#
+# DEPENDS TARGET_ARCH_LIST VARIABLE
+#
+is_apple_simulator_framework() {
+  local DEVICE_VARIANT
+
+  case $1 in
+  "${ARCH_VAR_IPHONESIMULATOR}" | "${ARCH_VAR_APPLETVSIMULATOR}" | "${ARCH_VAR_XRSIMULATOR}")
+    echo "1"
+    return
+    ;;
+  "${ARCH_VAR_IOS}")
+    DEVICE_VARIANT="${ARCH_VAR_IPHONEOS}"
+    ;;
+  "${ARCH_VAR_TVOS}")
+    DEVICE_VARIANT="${ARCH_VAR_APPLETVOS}"
+    ;;
+  "${ARCH_VAR_VISIONOS}")
+    DEVICE_VARIANT="${ARCH_VAR_XROS}"
+    ;;
+  *)
+    echo "0"
+    return
+    ;;
+  esac
+
+  if [[ $(is_apple_architecture_variant_supported "${DEVICE_VARIANT}") -eq 0 ]]; then
+    echo "1"
+  else
+    echo "0"
+  fi
+}
+
 build_info_plist() {
   local FILE_PATH="$1"
   local FRAMEWORK_NAME="$2"
@@ -1282,6 +1320,9 @@ build_info_plist() {
       local MINIMUM_VERSION_KEY="MinimumOSVersion"
       local MINIMUM_OS_VERSION="${IOS_MIN_VERSION}"
       local SUPPORTED_PLATFORMS="iPhoneOS"
+      if [[ $(is_apple_simulator_framework "${ARCHITECTURE_VARIANT}") -eq 1 ]]; then
+        SUPPORTED_PLATFORMS="iPhoneSimulator"
+      fi
       ;;
     esac
     ;;
@@ -1289,6 +1330,9 @@ build_info_plist() {
     local MINIMUM_VERSION_KEY="MinimumOSVersion"
     local MINIMUM_OS_VERSION="${TVOS_MIN_VERSION}"
     local SUPPORTED_PLATFORMS="AppleTVOS"
+    if [[ $(is_apple_simulator_framework "${ARCHITECTURE_VARIANT}") -eq 1 ]]; then
+      SUPPORTED_PLATFORMS="AppleTVSimulator"
+    fi
     ;;
   macos)
     local MINIMUM_VERSION_KEY="LSMinimumSystemVersion"
@@ -1299,6 +1343,9 @@ build_info_plist() {
     local MINIMUM_VERSION_KEY="MinimumOSVersion"
     local MINIMUM_OS_VERSION="${VISIONOS_MIN_VERSION}"
     local SUPPORTED_PLATFORMS="XROS"
+    if [[ $(is_apple_simulator_framework "${ARCHITECTURE_VARIANT}") -eq 1 ]]; then
+      SUPPORTED_PLATFORMS="XRSimulator"
+    fi
     ;;
   esac
 
