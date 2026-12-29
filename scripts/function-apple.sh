@@ -1228,6 +1228,39 @@ EOF
   echo -e "DEBUG: Created local Swift package manifest at ${PACKAGE_FILE}\n" 1>>"${BASEDIR}"/build.log 2>&1
 }
 
+#
+# Mac Catalyst versions are iOS versions, but LSMinimumSystemVersion holds a macOS version. The macOS SDK contains the
+# table that Xcode uses to translate them. A version that is not in the table gets the value of the next lower one, and
+# a version below the first entry gets the value of the first entry.
+#
+# 1. mac catalyst version
+#
+get_macos_version_of_mac_catalyst() {
+  local MAC_CATALYST_VERSION="$1"
+  local SDK_SETTINGS="$(xcrun --sdk macosx --show-sdk-path 2>>"${BASEDIR}"/build.log)/SDKSettings.plist"
+  local MACOS_VERSION
+
+  MACOS_VERSION=$(plutil -extract VersionMap.iOSMac_macOS json -o - "${SDK_SETTINGS}" 2>>"${BASEDIR}"/build.log |
+    tr -d '{}" \n' | tr ',' '\n' | awk -F: -v version="${MAC_CATALYST_VERSION}" '
+      function number(text, parts) {
+        split(text, parts, ".")
+        return parts[1] * 1000000 + parts[2] * 1000 + parts[3]
+      }
+      NF == 2 {
+        key = number($1)
+        if (first == "" || key < first_key) { first = $2; first_key = key }
+        if (key <= number(version) && (match_value == "" || key > match_key)) { match_value = $2; match_key = key }
+      }
+      END { print (match_value != "" ? match_value : first) }')
+
+  if [[ ! ${MACOS_VERSION} =~ ^[0-9]+(\.[0-9]+)*$ ]]; then
+    echo -e "ERROR: Failed to find the macOS version of Mac Catalyst ${MAC_CATALYST_VERSION} in ${SDK_SETTINGS}\n" 1>>"${BASEDIR}"/build.log 2>&1
+    return 1
+  fi
+
+  echo "${MACOS_VERSION}"
+}
+
 build_info_plist() {
   local FILE_PATH="$1"
   local FRAMEWORK_NAME="$2"
@@ -1241,14 +1274,16 @@ build_info_plist() {
     case ${ARCHITECTURE_VARIANT} in
     "${ARCH_VAR_MAC_CATALYST}")
       local MINIMUM_VERSION_KEY="LSMinimumSystemVersion"
+      local MINIMUM_OS_VERSION
+      MINIMUM_OS_VERSION="$(get_macos_version_of_mac_catalyst "${MAC_CATALYST_MIN_VERSION}")" || exit 1
+      local SUPPORTED_PLATFORMS="MacOSX"
       ;;
     *)
       local MINIMUM_VERSION_KEY="MinimumOSVersion"
+      local MINIMUM_OS_VERSION="${IOS_MIN_VERSION}"
+      local SUPPORTED_PLATFORMS="iPhoneOS"
       ;;
     esac
-
-    local MINIMUM_OS_VERSION="${IOS_MIN_VERSION}"
-    local SUPPORTED_PLATFORMS="iPhoneOS"
     ;;
   tvos)
     local MINIMUM_VERSION_KEY="MinimumOSVersion"
