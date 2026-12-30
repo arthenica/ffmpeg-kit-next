@@ -4,7 +4,7 @@
 
 ### 1. Features
 #### 1.1 iOS / iPadOS
-- Supports `iOS 12.1+` deployment targets
+- Supports `iOS 12.1+` deployment targets<sup>1</sup>
 - Includes `arm64`, `arm64-simulator`, `arm64e`, `x86_64`, `x86_64-mac-catalyst` and `arm64-mac-catalyst`
   architectures
 - iPad devices and the iPad Simulator load `iOS` frameworks/xcframeworks
@@ -15,7 +15,7 @@
 - Creates local shared `frameworks`, `xcframeworks` and Swift package manifests
 
 #### 1.2 macOS
-- Supports `macOS 10.15+` deployment targets
+- Supports `macOS 10.15+` deployment targets<sup>1</sup>
 - Includes `arm64` and `x86_64` architectures
 - Objective-C API and `C` API
 - Camera access
@@ -24,7 +24,7 @@
 - Creates local shared `frameworks`, `xcframeworks` and Swift package manifests
 
 #### 1.3 tvOS
-- Supports `tvOS 11.0+` deployment targets
+- Supports `tvOS 11.0+` deployment targets<sup>1</sup>
 - Includes `arm64`, `arm64-simulator` and `x86_64` architectures
 - Objective-C API
 - `ARC` enabled library
@@ -38,6 +38,15 @@
 - `ARC` enabled library
 - Custom `FFmpegKit` protocols: `ffkitmem:` for finite in-memory input/output and `ffkitstream:` for memory-backed streaming input/output
 - Creates local shared `frameworks`, `xcframeworks` and Swift package manifests
+
+<sup>1</sup> Builds with Xcode SDK 27 or later, `libplacebo` or `moltenvk` need higher targets, and the scripts raise the defaults for them. Defaults for each SDK are listed in [Xcode Compatibility](https://github.com/arthenica/ffmpeg-kit-next/wiki/Xcode-Compatibility).
+
+| Platform | SDK 27 or later | `libplacebo` or `moltenvk` |
+| --- | --- | --- |
+| `iOS` / `iPadOS` | `15.0` | `15.0` |
+| `Mac Catalyst` | `15.0` | `15.0` |
+| `macOS` | `11.0` | `12.0` |
+| `tvOS` | `15.0` | `15.0` |
 
 ### 2. Building
 
@@ -82,6 +91,7 @@ Apple build prerequisites depend on the workflow you choose.
 
 For all Apple targets:
 
+- **Metal Toolchain** of Xcode, for builds that use `--enable-lib-<platform>-metal` or `--enable-lib-all`. Install it with `xcodebuild -downloadComponent MetalToolchain`.
 - **Nix workflow, recommended** — install the Nix package manager on macOS. The `xcode26` profile supplies the required build tools and pkg-config inputs.
 - **Non-Nix workflow** — install the required Apple build tools yourself. See the [Building](https://github.com/arthenica/ffmpeg-kit-next/wiki/Building) wiki page for the non-Nix setup.
 

@@ -10,6 +10,7 @@
 - Libraries are compiled natively, so only the architecture of the host machine is built
 - Built with the `CLANGARM64` (`arm64`) or `CLANG64` (`x86-64`)  MSYS2 environment
 - Custom `FFmpegKit` protocols: `ffkitmem:` for finite in-memory input/output and `ffkitstream:` for memory-backed streaming input/output
+- Optional `D3D11VA`, `D3D12VA` and `Media Foundation` support
 - Builds shared native libraries (`.dll`)
 
 ### 2. Building

@@ -1,3 +1,8 @@
+## 9.1.0
+- Feature release based on native 9.1.0 (FFmpeg 9.1)
+- `FFmpegKit.cancel()` and `FFmpegKit.cancel(sessionId)` now also stop sessions that wait to run or were started a moment ago. Before, the cancel was lost and the session ran to its end
+- `copy_local_binaries.sh` stops when several native bundles match a platform. Choose one with `FFMPEG_KIT_ANDROID_BUNDLE` or `FFMPEG_KIT_IOS_BUNDLE`
+
 ## 9.0.2
 - Bugfix release based on native 9.0.2 (FFmpeg 9.0.2)
 - Deprecates named pipes in favour of FFmpegKit input/output buffers and streams

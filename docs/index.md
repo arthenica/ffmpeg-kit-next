@@ -134,6 +134,7 @@ the same `FFmpeg` release branch.
 
 |    Platforms     |                                 FFmpegKit Version                                 | FFmpeg Version | Release Date |
 |:----------------:|:---------------------------------------------------------------------------------:|:--------------:|:------------:|
+|  Android<br>Flutter<br>iOS / iPadOS<br>Linux<br>macOS<br>React Native<br>tvOS<br>visionOS<br>Web<br>Windows      |   [9.1.0](https://github.com/arthenica/ffmpeg-kit-next/releases/tag/v9.1.0)    |       9.1        | Dec 30, 2026 |
 |  Android<br>Flutter<br>iOS / iPadOS<br>Linux<br>macOS<br>React Native<br>tvOS<br>visionOS<br>Web<br>Windows      |   [9.0.2](https://github.com/arthenica/ffmpeg-kit-next/releases/tag/v9.0.2)    |      9.0.2       | Oct 24, 2026 |
 |  Android<br>Flutter<br>iOS / iPadOS<br>Linux<br>macOS<br>React Native<br>tvOS<br>visionOS<br>Web<br>Windows      |   [9.0.1](https://github.com/arthenica/ffmpeg-kit-next/releases/tag/v9.0.1)    |      9.0.2       | Oct 18, 2026 |
 |  Android<br>Flutter<br>iOS / iPadOS<br>Linux<br>macOS<br>React Native<br>tvOS<br>visionOS<br>Web<br>Windows      |   [9.0.0](https://github.com/arthenica/ffmpeg-kit-next/releases/tag/v9.0.0)    |      9.0.1       | Aug 24, 2026 |
