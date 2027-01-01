@@ -2,11 +2,10 @@
   description = "FFmpegKitNext build toolchain";
 
   inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-25.05";
-    nixpkgsWeb.url = "github:NixOS/nixpkgs/nixos-26.05";
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
   };
 
-  outputs = { self, nixpkgs, nixpkgsWeb }:
+  outputs = { self, nixpkgs }:
     let
       systems = [
         "aarch64-darwin"
@@ -24,12 +23,6 @@
               config = {
                 allowUnfree = true;
                 android_sdk.accept_license = true;
-              };
-            })
-            (import nixpkgsWeb {
-              inherit system;
-              config = {
-                allowUnfree = true;
               };
             }));
 
@@ -148,6 +141,7 @@
         ninja
         pkg-config
         autoconf
+        autogen
         automake
         libtool
         gnused
@@ -155,6 +149,7 @@
         yasm
         gettext
         gperf
+        gtk-doc
         libtasn1
         python3
         perl
@@ -165,7 +160,6 @@
       commonPackages = pkgs: commonToolPackages pkgs ++ pkgConfigPackages pkgs;
 
       androidPackages = pkgs: with pkgs; commonPackages pkgs ++ [
-        autogen
         clang
         coreutils
         doxygen
@@ -174,7 +168,6 @@
         gnumake
         gnugrep
         groff
-        gtk-doc
         jdk17
         patch
         ragel
@@ -183,7 +176,6 @@
       ];
 
       linuxToolchainPackages = pkgs: with pkgs; commonToolPackages pkgs ++ [
-        autogen
         coreutils
         doxygen
         file
@@ -192,7 +184,6 @@
         gnumake
         gnugrep
         groff
-        gtk-doc
         patch
         ragel
         tcl
@@ -408,11 +399,11 @@
         };
     in
     {
-      devShells = forAllSystems (system: pkgs: webPkgs:
+      devShells = forAllSystems (system: pkgs:
         let
           androidR27dShell = androidShell system pkgs "Android NDK r27d" android.ndkVersion;
           linuxToolchainDevShell = linuxToolchainShell system pkgs;
-          webWasm32EmscriptenShell = webToolchainShell system webPkgs;
+          webWasm32EmscriptenShell = webToolchainShell system pkgs;
           linuxGlibcProfileName =
             if pkgs.stdenv.hostPlatform.isLinux
             then "linux-${linuxArchName pkgs}-glibc-${pkgs.lib.replaceStrings [ "." ] [ "_" ] (builtins.head (pkgs.lib.splitString "-" pkgs.glibc.version))}"

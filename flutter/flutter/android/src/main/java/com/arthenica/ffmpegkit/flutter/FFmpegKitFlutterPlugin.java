@@ -1350,8 +1350,16 @@ public class FFmpegKitFlutterPlugin implements FlutterPlugin, ActivityAware, Met
             resultHandler.errorAsync(result, "SESSION_NOT_FOUND", "Session not found.");
         } else {
             if (session.isFFmpeg()) {
-                final FFmpegSessionExecuteTask ffmpegSessionExecuteTask = new FFmpegSessionExecuteTask((FFmpegSession) session, resultHandler, result);
-                submitWork(result, ffmpegSessionExecuteTask, session::cancel);
+                final PluginState state = pluginState;
+                final FFmpegKitFlutterMethodResultHandler handler = resultHandler;
+                final Executor workers = command -> state.submitExecution(asyncExecutorService, command, session::cancel);
+                final FFmpegSessionExecutor executor = new FFmpegSessionExecutor(workers, () -> handler.successAsync(result, null));
+                try {
+                    FFmpegKitConfig.asyncFFmpegExecute((FFmpegSession) session, executor);
+                    executor.endIfRejected();
+                } catch (RuntimeException error) {
+                    handler.errorAsync(result, state.isAttached() ? "EXECUTION_FAILED" : "PLUGIN_SHUTDOWN", error.getMessage());
+                }
             } else {
                 resultHandler.errorAsync(result, "NOT_FFMPEG_SESSION", "A session is found but it does not have the correct type.");
             }
@@ -1476,7 +1484,7 @@ public class FFmpegKitFlutterPlugin implements FlutterPlugin, ActivityAware, Met
             final String packageName = Packages.getPackageName();
             final String packageNamePart = packageName.isEmpty() ? "" : packageName + "-";
             final String versionPart = (version == null || version.isEmpty()) ? "unknown" : version;
-            Log.d(LIBRARY_NAME, String.format("Loaded ffmpeg-kit-next-flutter-%s%s-%s-%s.", packageNamePart, PLATFORM_NAME, AbiDetect.getAbi(), versionPart));
+            Log.i(LIBRARY_NAME, String.format("Loaded ffmpeg-kit-next-flutter-%s%s%s-%s-%s-%s.", packageNamePart, PLATFORM_NAME, AbiDetect.getNativeMinSdk(), AbiDetect.getAbi(), versionPart, FFmpegKitConfig.getBuildDate()));
         }
 
         resultHandler.successAsync(result, null);
@@ -2143,6 +2151,8 @@ public class FFmpegKitFlutterPlugin implements FlutterPlugin, ActivityAware, Met
             return state.isAttached() && current != null && current.pluginState == state ? current : null;
         }
         void session(Session session) {
+            if (FFmpegSessionExecutor.isRunning())
+                return;
             state.finishAsync(session.getSessionId());
             final FFmpegKitFlutterPlugin current = attached();
             if (current != null)

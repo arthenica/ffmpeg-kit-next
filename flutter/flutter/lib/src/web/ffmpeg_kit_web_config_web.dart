@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021, 2026 Taner Sener
+ * Copyright (c) 2019-2022, 2026 Taner Sener
  *
  * This file is part of FFmpegKitNext.
  *
@@ -17,24 +17,15 @@
  * along with FFmpegKitNext. If not, see <http://www.gnu.org/licenses/>.
  */
 
-package com.arthenica.ffmpegkit.reactnative;
+import 'ffmpeg_kit_web_loader.dart';
 
-import com.arthenica.ffmpegkit.FFmpegKitConfig;
-import com.arthenica.ffmpegkit.FFmpegSession;
-import com.facebook.react.bridge.Promise;
+/// Web-only configuration of the FFmpegKit plugin.
+class FFmpegKitWebConfig {
+  FFmpegKitWebConfig._();
 
-public class FFmpegSessionExecuteTask implements Runnable {
-  private final FFmpegSession ffmpegSession;
-  private final Promise promise;
-
-  public FFmpegSessionExecuteTask(final FFmpegSession ffmpegSession, final Promise promise) {
-    this.ffmpegSession = ffmpegSession;
-    this.promise = promise;
-  }
-
-  @Override
-  public void run() {
-    FFmpegKitConfig.ffmpegExecute(ffmpegSession);
-    promise.resolve(null);
-  }
+  /// Loads the FFmpegKit web bundle from `url` (its dist/index.js) instead of
+  /// the plugin's assets, for example from the app's own server or a CDN. Call
+  /// it before the first FFmpegKit call; afterwards it throws [StateError].
+  static void setBundleUrl(String url) =>
+      FFmpegKitWebLoader.setBundleUrl(url);
 }

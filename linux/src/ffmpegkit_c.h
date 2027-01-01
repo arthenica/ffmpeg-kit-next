@@ -356,6 +356,14 @@ FFK_API void ffk_session_fail(FFKSession *session, const char *error);
 FFK_API int ffk_session_is_ffmpeg(const FFKSession *session);
 FFK_API int ffk_session_is_ffprobe(const FFKSession *session);
 FFK_API int ffk_session_is_media_information(const FFKSession *session);
+/**
+ * Cancels the session if it was submitted for execution and has not ended,
+ * including before it starts running. Has no effect otherwise.
+ * An FFmpeg session that waits ends as cancelled when its turn comes. FFprobe and
+ * media information sessions react to a cancel only while they wait for stream
+ * data. A cancel covers all pending runs of a session that was submitted more
+ * than once.
+ */
 FFK_API void ffk_session_cancel(FFKSession *session);
 
 /**
@@ -493,7 +501,24 @@ FFK_API FFKSession *ffk_ffmpegkit_execute_with_arguments_async(const char *const
 FFK_API FFKSession *ffk_ffmpegkit_execute(const char *command);
 FFK_API FFKSession *ffk_ffmpegkit_execute_async(const char *command, ffk_session_cb complete_callback, void *complete_user_data, ffk_free_cb complete_free, ffk_log_cb log_callback, void *log_user_data, ffk_free_cb log_free, ffk_statistics_cb statistics_callback, void *statistics_user_data,
                                                 ffk_free_cb statistics_free);
+/**
+ * Cancels all sessions that were submitted for execution and have not ended,
+ * including ones that have not started running yet. A session without a pending
+ * run at the time of the call is not affected.
+ * An FFmpeg session that waits ends as cancelled when its turn comes. FFprobe and
+ * media information sessions react to a cancel only while they wait for stream
+ * data. A cancel covers all pending runs of a session that was submitted more
+ * than once.
+ */
 FFK_API void ffk_ffmpegkit_cancel(void);
+/**
+ * Cancels the session with this id, if it was submitted for execution and has
+ * not ended, including before it starts running. Has no effect otherwise.
+ * An FFmpeg session that waits ends as cancelled when its turn comes. FFprobe and
+ * media information sessions react to a cancel only while they wait for stream
+ * data. A cancel covers all pending runs of a session that was submitted more
+ * than once.
+ */
 FFK_API void ffk_ffmpegkit_cancel_session(long session_id);
 FFK_API FFKSessionList *ffk_ffmpegkit_list_sessions(void);
 

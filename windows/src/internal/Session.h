@@ -99,6 +99,8 @@ class Session {
      * asynchronous messages that are not delivered yet, this method waits for
      * them until the given timeout.
      *
+     * The returned list is a copy. It does not change when new log entries arrive.
+     *
      * @param waitTimeout wait timeout for asynchronous messages in milliseconds
      * @return list of log entries generated for this session
      */
@@ -109,6 +111,8 @@ class Session {
      * asynchronous messages that are not delivered yet, this method waits for
      * them.
      *
+     * The returned list is a copy. It does not change when new log entries arrive.
+     *
      * @return list of log entries generated for this session
      */
     virtual std::shared_ptr<std::list<std::shared_ptr<ffmpegkit::internal::Log>>> getAllLogs() const = 0;
@@ -117,6 +121,8 @@ class Session {
      * Returns all log entries delivered for this session. Note that if there
      * are asynchronous messages that are not delivered yet, this method will
      * not wait for them and will return immediately.
+     *
+     * The returned list is a copy. It does not change when new log entries arrive.
      *
      * @return list of log entries received for this session
      */
@@ -257,7 +263,12 @@ class Session {
     virtual bool isMediaInformation() const = 0;
 
     /**
-     * Cancels running the session.
+     * Cancels the session if it was submitted for execution and has not ended,
+     * including before it starts running. Has no effect otherwise.
+     * An FFmpeg session that waits ends as cancelled when its turn comes. FFprobe and
+     * media information sessions react to a cancel only while they wait for stream
+     * data. A cancel covers all pending runs of a session that was submitted more
+     * than once.
      */
     virtual void cancel() = 0;
 };

@@ -164,11 +164,11 @@ open class FFmpegKitConfig private constructor() {
             android.util.Log.i(
                 TAG,
                 String.format(
-                    "Loaded ffmpeg-kit-next-%s%s-%s-api%s-%s.",
+                    "Loaded ffmpeg-kit-next-%sandroid%s-%s-%s-%s.",
                     packageNamePart,
+                    NativeLoader.loadMinSdk(),
                     NativeLoader.loadAbi(),
                     NativeLoader.loadVersion(),
-                    NativeLoader.loadMinSdk(),
                     NativeLoader.loadBuildDate()
                 )
             )
@@ -1062,7 +1062,12 @@ open class FFmpegKitConfig private constructor() {
                 return
             }
             try {
-                runFFmpegSession(ffmpegSession)
+                val registration = ffmpegSession.registerRun(false)
+                try {
+                    runFFmpegSession(ffmpegSession, registration)
+                } finally {
+                    registration.release()
+                }
             } finally {
                 LibraryState.endExecution()
             }
@@ -1070,17 +1075,21 @@ open class FFmpegKitConfig private constructor() {
 
         /**
          * Runs a session without admitting it. Called by the execute method that admitted it, and by
-         * an asynchronous task that claimed it while running.
+         * an asynchronous task that claimed it while running. Releases the caller's registration before
+         * the session is marked as ended, so one that is seen as ended can be submitted again and
+         * starts fresh.
          */
         @JvmSynthetic
-        internal fun runFFmpegSession(ffmpegSession: FFmpegSession) {
+        internal fun runFFmpegSession(ffmpegSession: FFmpegSession, registration: SessionRegistration) {
             ffmpegSession.startRunning()
 
             try {
                 val returnCode =
                     nativeFFmpegExecute(ffmpegSession.getSessionId(), ffmpegSession.getArguments())
+                registration.release()
                 ffmpegSession.complete(ReturnCode(returnCode))
             } catch (e: Exception) {
+                registration.release()
                 ffmpegSession.fail(e)
                 android.util.Log.w(
                     TAG,
@@ -1108,7 +1117,12 @@ open class FFmpegKitConfig private constructor() {
                 return
             }
             try {
-                runFFprobeSession(ffprobeSession)
+                val registration = ffprobeSession.registerRun(false)
+                try {
+                    runFFprobeSession(ffprobeSession, registration)
+                } finally {
+                    registration.release()
+                }
             } finally {
                 LibraryState.endExecution()
             }
@@ -1116,10 +1130,12 @@ open class FFmpegKitConfig private constructor() {
 
         /**
          * Runs a session without admitting it. Called by the execute method that admitted it, and by
-         * an asynchronous task that claimed it while running.
+         * an asynchronous task that claimed it while running. Releases the caller's registration before
+         * the session is marked as ended, so one that is seen as ended can be submitted again and
+         * starts fresh.
          */
         @JvmSynthetic
-        internal fun runFFprobeSession(ffprobeSession: FFprobeSession) {
+        internal fun runFFprobeSession(ffprobeSession: FFprobeSession, registration: SessionRegistration) {
             ffprobeSession.startRunning()
 
             try {
@@ -1127,8 +1143,10 @@ open class FFmpegKitConfig private constructor() {
                     ffprobeSession.getSessionId(),
                     ffprobeSession.getArguments()
                 )
+                registration.release()
                 ffprobeSession.complete(ReturnCode(returnCode))
             } catch (e: Exception) {
+                registration.release()
                 ffprobeSession.fail(e)
                 android.util.Log.w(
                     TAG,
@@ -1160,7 +1178,12 @@ open class FFmpegKitConfig private constructor() {
                 return
             }
             try {
-                runMediaInformationSession(mediaInformationSession)
+                val registration = mediaInformationSession.registerRun(false)
+                try {
+                    runMediaInformationSession(mediaInformationSession, registration)
+                } finally {
+                    registration.release()
+                }
             } finally {
                 LibraryState.endExecution()
             }
@@ -1168,10 +1191,12 @@ open class FFmpegKitConfig private constructor() {
 
         /**
          * Runs a session without admitting it. Called by the execute method that admitted it, and by
-         * an asynchronous task that claimed it while running.
+         * an asynchronous task that claimed it while running. Releases the caller's registration before
+         * the session is marked as ended, so one that is seen as ended can be submitted again and
+         * starts fresh.
          */
         @JvmSynthetic
-        internal fun runMediaInformationSession(mediaInformationSession: MediaInformationSession) {
+        internal fun runMediaInformationSession(mediaInformationSession: MediaInformationSession, registration: SessionRegistration) {
             mediaInformationSession.startRunning()
 
             try {
@@ -1182,6 +1207,7 @@ open class FFmpegKitConfig private constructor() {
                     mediaInformationSession.getArguments()
                 )
                 val returnCode = ReturnCode(if (output != null) ReturnCode.SUCCESS else 1)
+                registration.release()
                 mediaInformationSession.complete(returnCode)
 
                 // NOTE: waitTimeout is retained for API compatibility but is no
@@ -1196,6 +1222,7 @@ open class FFmpegKitConfig private constructor() {
                     mediaInformationSession.setMediaInformation(mediaInformation)
                 }
             } catch (e: Exception) {
+                registration.release()
                 mediaInformationSession.fail(e)
                 android.util.Log.w(
                     TAG,
@@ -1225,7 +1252,7 @@ open class FFmpegKitConfig private constructor() {
         @JvmStatic
         fun asyncFFmpegExecute(@NonNull ffmpegSession: FFmpegSession) {
             submitAsyncExecution(ffmpegSession, null) {
-                AsyncFFmpegExecuteTask(ffmpegSession).also { it.queued = true }
+                AsyncFFmpegExecuteTask(ffmpegSession).also { task -> task.attach(it) }
             }
         }
 
@@ -1250,7 +1277,7 @@ open class FFmpegKitConfig private constructor() {
             @NonNull executorService: ExecutorService
         ) {
             submitAsyncExecution(ffmpegSession, executorService) {
-                AsyncFFmpegExecuteTask(ffmpegSession).also { it.queued = true }
+                AsyncFFmpegExecuteTask(ffmpegSession).also { task -> task.attach(it) }
             }
         }
 
@@ -1271,7 +1298,7 @@ open class FFmpegKitConfig private constructor() {
         @JvmStatic
         fun asyncFFprobeExecute(@NonNull ffprobeSession: FFprobeSession) {
             submitAsyncExecution(ffprobeSession, null) {
-                AsyncFFprobeExecuteTask(ffprobeSession).also { it.queued = true }
+                AsyncFFprobeExecuteTask(ffprobeSession).also { task -> task.attach(it) }
             }
         }
 
@@ -1296,7 +1323,7 @@ open class FFmpegKitConfig private constructor() {
             @NonNull executorService: ExecutorService
         ) {
             submitAsyncExecution(ffprobeSession, executorService) {
-                AsyncFFprobeExecuteTask(ffprobeSession).also { it.queued = true }
+                AsyncFFprobeExecuteTask(ffprobeSession).also { task -> task.attach(it) }
             }
         }
 
@@ -1322,7 +1349,7 @@ open class FFmpegKitConfig private constructor() {
             waitTimeout: Int
         ) {
             submitAsyncExecution(mediaInformationSession, null) {
-                AsyncGetMediaInformationTask(mediaInformationSession, waitTimeout).also { it.queued = true }
+                AsyncGetMediaInformationTask(mediaInformationSession, waitTimeout).also { task -> task.attach(it) }
             }
         }
 
@@ -1351,7 +1378,7 @@ open class FFmpegKitConfig private constructor() {
             waitTimeout: Int
         ) {
             submitAsyncExecution(mediaInformationSession, executorService) {
-                AsyncGetMediaInformationTask(mediaInformationSession, waitTimeout).also { it.queued = true }
+                AsyncGetMediaInformationTask(mediaInformationSession, waitTimeout).also { task -> task.attach(it) }
             }
         }
 
@@ -1359,28 +1386,52 @@ open class FFmpegKitConfig private constructor() {
          * Submits a task to its executor and keeps it there. The task counts as queued until it
          * claims its session under the shutdown lock; one served late only rejects and releases
          * it. After shutdown began, the session fails at once and nothing is submitted.
+         *
+         * The session is registered for cancellation before its executor gets the task, so a cancel
+         * sent as soon as this returns, or while the task waits, reaches it. The task releases the
+         * registration. For a task that never runs, see AbstractSession.registerRun.
          */
         private fun submitAsyncExecution(
             session: AbstractSession,
             executorService: ExecutorService?,
-            task: () -> Runnable
+            task: (SessionRegistration) -> Runnable
         ) {
             if (!LibraryState.acceptSubmission()) {
                 LibraryState.reject(session)
                 return
             }
+            var registration: SessionRegistration? = null
             try {
+                registration = session.registerRun(true)
+                val runnable = task(registration)
                 if (executorService == null) {
                     synchronized(asyncExecutorServiceLock) {
-                        session.setFuture(asyncExecutorService.submit(task()))
+                        val future = asyncExecutorService.submit(runnable)
+                        registration.future = future
+                        session.setFuture(future)
                     }
                 } else {
-                    session.setFuture(executorService.submit(task()))
+                    val future = executorService.submit(runnable)
+                    registration.future = future
+                    session.setFuture(future)
                 }
             } catch (t: Throwable) {
+                registration?.discard()
                 LibraryState.abandonSubmission()
                 throw t
             }
+        }
+
+        /** Registers one run of a session natively. Called only by AbstractSession.registerRun. */
+        @JvmSynthetic
+        internal fun registerSession(sessionId: Long) {
+            nativeRegisterSession(sessionId)
+        }
+
+        /** Releases one registration of a session natively. Called only by SessionRegistration. */
+        @JvmSynthetic
+        internal fun deregisterSession(sessionId: Long) {
+            nativeDeregisterSession(sessionId)
         }
 
         /**
@@ -2403,7 +2454,8 @@ open class FFmpegKitConfig private constructor() {
         private external fun nativeFFmpegExecute(sessionId: Long, arguments: Array<String>): Int
 
         /**
-         * <p>Synchronously executes FFprobe natively.
+         * <p>Synchronously executes FFprobe natively. Registers the session for cancellation if it is
+         * not registered yet.
          *
          * @param sessionId id of the session
          * @param arguments FFprobe command options/arguments as string array
@@ -2427,13 +2479,30 @@ open class FFmpegKitConfig private constructor() {
         ): ByteArray?
 
         /**
-         * <p>Cancels an ongoing FFmpeg operation natively. This method does not wait for termination
-         * to complete and returns immediately.
+         * <p>Cancels a submitted FFmpeg session that has not ended natively. This method does not wait
+         * for termination to complete and returns immediately. It has no effect on a session that has
+         * ended or is not submitted yet.
+         *
+         * @param sessionId id of the session, or zero to cancel all submitted sessions
+         */
+        @JvmStatic
+        external fun nativeFFmpegCancel(sessionId: Long)
+
+        /**
+         * <p>Registers one run of a session for cancellation natively.
          *
          * @param sessionId id of the session
          */
         @JvmStatic
-        external fun nativeFFmpegCancel(sessionId: Long)
+        private external fun nativeRegisterSession(sessionId: Long)
+
+        /**
+         * <p>Releases the registration of one run of a session natively.
+         *
+         * @param sessionId id of the session
+         */
+        @JvmStatic
+        private external fun nativeDeregisterSession(sessionId: Long)
 
         /**
          * <p>Returns the number of native messages that are not transmitted to the Java callbacks for

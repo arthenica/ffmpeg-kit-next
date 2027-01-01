@@ -116,7 +116,7 @@ class MediaInformationSession : public AbstractSession {
     MediaInformationSession(const std::list<std::string> &arguments, ffmpegkit::MediaInformationSessionCompleteCallback completeCallback, ffmpegkit::LogCallback logCallback);
 
     ffmpegkit::MediaInformationSessionCompleteCallback _completeCallback;
-    std::shared_ptr<ffmpegkit::MediaInformation> _mediaInformation;
+    std::shared_ptr<ffmpegkit::MediaInformation> _mediaInformation; // accessed only with std::atomic_load and std::atomic_store
 };
 
 } // namespace ffmpegkit

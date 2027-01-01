@@ -30,18 +30,27 @@ static AtomicLong *sessionIdGenerator = nil;
 
 extern void addSessionToSessionHistory(id<Session> session);
 
+/**
+ * The fields that every run of the session writes. Runs of one session that was
+ * submitted more than once can overlap, and other threads read these fields
+ * meanwhile, so they are atomic and always used through their properties, except
+ * in init.
+ */
+@interface AbstractSession ()
+@property(atomic, strong) NSDate *startTime;
+@property(atomic, strong) NSDate *endTime;
+@property(atomic, assign) SessionState state;
+@property(atomic, strong) ReturnCode *returnCode;
+@property(atomic, strong) NSString *failStackTrace;
+@end
+
 @implementation AbstractSession {
     long _sessionId;
     LogCallback _logCallback;
     NSDate *_createTime;
-    NSDate *_startTime;
-    NSDate *_endTime;
     NSArray *_arguments;
     NSMutableArray *_logs;
     NSRecursiveLock *_logsLock;
-    SessionState _state;
-    ReturnCode *_returnCode;
-    NSString *_failStackTrace;
     LogRedirectionStrategy _logRedirectionStrategy;
 }
 
@@ -84,16 +93,16 @@ extern void addSessionToSessionHistory(id<Session> session);
 }
 
 - (NSDate *)getStartTime {
-    return _startTime;
+    return self.startTime;
 }
 
 - (NSDate *)getEndTime {
-    return _endTime;
+    return self.endTime;
 }
 
 - (long)getDuration {
-    NSDate *startTime = _startTime;
-    NSDate *endTime = _endTime;
+    NSDate *startTime = self.startTime;
+    NSDate *endTime = self.endTime;
     if (startTime != nil && endTime != nil) {
         return [[NSNumber numberWithDouble:([endTime timeIntervalSinceDate:startTime] * 1000)] longValue];
     }
@@ -171,15 +180,15 @@ extern void addSessionToSessionHistory(id<Session> session);
 }
 
 - (SessionState)getState {
-    return _state;
+    return self.state;
 }
 
 - (ReturnCode *)getReturnCode {
-    return _returnCode;
+    return self.returnCode;
 }
 
 - (NSString *)getFailStackTrace {
-    return _failStackTrace;
+    return self.failStackTrace;
 }
 
 - (LogRedirectionStrategy)getLogRedirectionStrategy {
@@ -197,20 +206,20 @@ extern void addSessionToSessionHistory(id<Session> session);
 }
 
 - (void)startRunning {
-    _state = SessionStateRunning;
-    _startTime = [NSDate date];
+    self.state = SessionStateRunning;
+    self.startTime = [NSDate date];
 }
 
 - (void)complete:(ReturnCode *)returnCode {
-    _returnCode = returnCode;
-    _state = SessionStateCompleted;
-    _endTime = [NSDate date];
+    self.returnCode = returnCode;
+    self.state = SessionStateCompleted;
+    self.endTime = [NSDate date];
 }
 
 - (void)fail:(NSException *)exception {
-    _failStackTrace = [NSString stringWithFormat:@"%@\n%@", [exception userInfo], [exception callStackSymbols]];
-    _state = SessionStateFailed;
-    _endTime = [NSDate date];
+    self.failStackTrace = [NSString stringWithFormat:@"%@\n%@", [exception userInfo], [exception callStackSymbols]];
+    self.state = SessionStateFailed;
+    self.endTime = [NSDate date];
 }
 
 - (BOOL)isFFmpeg {
@@ -229,9 +238,8 @@ extern void addSessionToSessionHistory(id<Session> session);
 }
 
 - (void)cancel {
-    if (_state == SessionStateRunning) {
-        [FFmpegKit cancel:_sessionId];
-    }
+    // HAS NO EFFECT UNLESS THE SESSION WAS SUBMITTED AND HAS NOT ENDED
+    [FFmpegKit cancel:_sessionId];
 }
 
 @end

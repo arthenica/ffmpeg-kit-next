@@ -8,7 +8,11 @@ fi
 
 BASEDIR="$1"
 FFMPEG_SOURCE_DIR="$2"
+PLATFORM_DIR="web"
 FFKIT_PROTOCOLS=(ffkitmem ffkitstream)
+TEST_SOURCE="${BASEDIR}/tools/protocols/test/ffkit_protocol_id_test.c"
+BUILD_DIR="${BASEDIR}/.tmp/ffkitprotocols/${PLATFORM_DIR}/tests"
+HOST_CC="${HOST_CC:-cc}"
 
 fail() {
   echo "ERROR: $1" >&2
@@ -46,7 +50,7 @@ check_protocol_patch() {
     "${protocol} protocol declaration"
   check_contains \
     "${FFMPEG_SOURCE_DIR}/libavformat/hls.c" \
-    "${protocol}" \
+    "av_strstart(proto_name, \"${protocol}\", NULL)" \
     "${protocol} HLS allow-list entry"
 }
 
@@ -57,11 +61,44 @@ for protocol in "${FFKIT_PROTOCOLS[@]}"; do
 done
 
 check_contains \
+  "${FFMPEG_SOURCE_DIR}/libavformat/file.c" \
+  "static int ffkit_parse_protocol_id" \
+  "ffkit protocol id parser"
+
+check_contains \
   "${FFMPEG_SOURCE_DIR}/libavutil/file.h" \
   "void av_set_ffkitmem_functions" \
   "ffkitmem function setter declaration"
+check_contains \
+  "${FFMPEG_SOURCE_DIR}/libavutil/file.c" \
+  "ffkit_protocol_open_function _ffkitmem_open_function" \
+  "ffkitmem callback storage"
 
 check_contains \
   "${FFMPEG_SOURCE_DIR}/libavutil/file.h" \
   "void av_set_ffkitstream_functions" \
   "ffkitstream function setter declaration"
+check_contains \
+  "${FFMPEG_SOURCE_DIR}/libavutil/file.c" \
+  "ffkit_protocol_open_function _ffkitstream_open_function" \
+  "ffkitstream callback storage"
+
+echo -e "INFO: Running host-only ffmpeg-kit protocol parser/runtime tests\n"
+
+check_file_exists "${TEST_SOURCE}"
+rm -rf "${BUILD_DIR}"
+mkdir -p "${BUILD_DIR}"
+
+HOST_COMPILE_ARGS=(
+  -std=c99
+  -Wall
+  -Wextra
+  -Werror
+  -I"${FFMPEG_SOURCE_DIR}"
+  "${TEST_SOURCE}"
+  -o "${BUILD_DIR}/ffkit_protocol_id_test"
+)
+
+"${HOST_CC}" "${HOST_COMPILE_ARGS[@]}"
+
+"${BUILD_DIR}/ffkit_protocol_id_test"

@@ -25,6 +25,10 @@
 # With no platform arguments, every platform that has a matching bundle in
 # prebuilt/ is copied. Set FFMPEG_KIT_PREBUILT_DIR to override the location of
 # the prebuilt directory.
+#
+# When several bundles match a platform, e.g. two iOS deployment targets, name
+# one by its folder name in FFMPEG_KIT_ANDROID_BUNDLE or
+# FFMPEG_KIT_IOS_BUNDLE; otherwise the script fails without changes.
 
 set -euo pipefail
 
@@ -38,29 +42,39 @@ if [[ ! -d "${prebuilt_dir}" ]]; then
   exit 1
 fi
 
-# Resolve a single bundle directory from a glob pattern. Prints the path on
-# stdout, or returns non-zero if nothing matches.
-resolve_bundle() {
-  local pattern="$1"
-  local matches=()
-  while IFS= read -r -d '' dir; do
-    matches+=("${dir}")
+# Prints the bundle that matches a glob pattern, or nothing when none does. When several match, the user has to name
+# one in the given variable: the script must not pick, for example, an iOS deployment target by itself.
+select_bundle() {
+  local pattern="$1" variable="$2"
+  local name="${!variable:-}"
+  local matches=() match
+  while IFS= read -r -d '' match; do
+    if [[ -z "${name}" || "$(basename "${match}")" == "${name}" ]]; then
+      matches+=("${match}")
+    fi
   done < <(find "${prebuilt_dir}" -maxdepth 1 -type d -name "${pattern}" -print0 | sort -z)
 
   if ((${#matches[@]} == 0)); then
+    if [[ -n "${name}" ]]; then
+      echo "error: ${variable}=${name} names no ${pattern} folder in ${prebuilt_dir}" >&2
+      return 1
+    fi
+    return 0
+  fi
+  if ((${#matches[@]} > 1)); then
+    echo "error: several bundles match ${pattern} in ${prebuilt_dir}:" >&2
+    for match in "${matches[@]}"; do
+      echo "         $(basename "${match}")" >&2
+    done
+    echo "       choose one by its folder name, e.g. ${variable}=$(basename "${matches[0]}")" >&2
     return 1
   fi
-  # bash 3.2 (macOS default) has no negative array subscripts; index explicitly.
-  local last=$((${#matches[@]} - 1))
-  if ((${#matches[@]} > 1)); then
-    echo "warning: multiple bundles match '${pattern}', using $(basename "${matches[$last]}")" >&2
-  fi
-  printf '%s\n' "${matches[$last]}"
+  printf '%s\n' "${matches[0]}"
 }
 
 copy_android() {
-  local bundle dest
-  if ! bundle="$(resolve_bundle 'bundle-android-aar-*')"; then
+  local bundle="${android_bundle}" dest
+  if [[ -z "${bundle}" ]]; then
     echo "skip android: no bundle-android-aar-* found in ${prebuilt_dir}" >&2
     return 0
   fi
@@ -77,9 +91,9 @@ copy_android() {
 }
 
 copy_apple() {
-  local platform="$1" pattern="$2" dest_subdir="$3"
-  local bundle dest
-  if ! bundle="$(resolve_bundle "${pattern}")"; then
+  local platform="$1" pattern="$2" dest_subdir="$3" bundle="$4"
+  local dest
+  if [[ -z "${bundle}" ]]; then
     echo "skip ${platform}: no ${pattern} found in ${prebuilt_dir}" >&2
     return 0
   fi
@@ -103,14 +117,29 @@ if ((${#platforms[@]} == 0)); then
   platforms=(android ios)
 fi
 
+# Select every bundle before copying, so that a failure leaves the libraries of all platforms unchanged.
+android_bundle=""
+ios_bundle=""
+selected=1
 for platform in "${platforms[@]}"; do
   case "${platform}" in
-    android) copy_android ;;
-    ios)     copy_apple ios 'bundle-apple-xcframework-ios-*' ios/Frameworks ;;
+    android) android_bundle="$(select_bundle 'bundle-android-aar-*' FFMPEG_KIT_ANDROID_BUNDLE)" || selected=0 ;;
+    ios)     ios_bundle="$(select_bundle 'bundle-apple-xcframework-ios-*' FFMPEG_KIT_IOS_BUNDLE)" || selected=0 ;;
     *)
       echo "error: unknown platform '${platform}' (expected android or ios)" >&2
       exit 1
       ;;
+  esac
+done
+if ((selected == 0)); then
+  echo "error: nothing was copied" >&2
+  exit 1
+fi
+
+for platform in "${platforms[@]}"; do
+  case "${platform}" in
+    android) copy_android ;;
+    ios)     copy_apple ios 'bundle-apple-xcframework-ios-*' ios/Frameworks "${ios_bundle}" ;;
   esac
 done
 

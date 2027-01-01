@@ -65,6 +65,15 @@ struct CallbackData {
 /** Session control variables */
 #define SESSION_MAP_SIZE 1000
 static atomic_short sessionMap[SESSION_MAP_SIZE];
+/**
+ * The session that owns each slot of the map and its registrations that are not
+ * released yet. Guarded by a lock of their own, together with the transitions of
+ * the map to and from free. It is the innermost lock: nothing else is locked or
+ * called while it is held.
+ */
+static pthread_mutex_t sessionRegistrationMutex = PTHREAD_MUTEX_INITIALIZER;
+static long sessionRegistrationIds[SESSION_MAP_SIZE];
+static int sessionRegistrationCounts[SESSION_MAP_SIZE];
 static atomic_int sessionInTransitMessageCountMap[SESSION_MAP_SIZE];
 
 /** Redirection control variables */
@@ -173,6 +182,7 @@ static int64_t ffkit_max_alloc_size(void) {
 #endif
 }
 
+#ifdef USES_FFMPEG_KIT_PROTOCOLS
 static int ffkit_int64_add_overflow(int64_t left, int64_t right,
                                     int64_t *result) {
     if ((right > 0 && left > INT64_MAX - right) ||
@@ -183,6 +193,7 @@ static int ffkit_int64_add_overflow(int64_t left, int64_t right,
     *result = left + right;
     return 0;
 }
+#endif
 
 typedef struct FFKitMemoryResource {
     int64_t id;
@@ -258,6 +269,10 @@ extern void av_set_ffkitstream_functions(
     ffkit_local_protocol_close_function close_function);
 #endif
 
+/** Internal native methods, reached only through the table below, so they add no exported symbol. */
+static void JNICALL nativeRegisterSession(JNIEnv *env, jclass object, jlong id);
+static void JNICALL nativeDeregisterSession(JNIEnv *env, jclass object, jlong id);
+
 /** Prototypes of native functions defined by Config class. */
 JNINativeMethod configMethods[] = {{"enableNativeRedirection", "()V", (void *)Java_com_arthenica_ffmpegkit_FFmpegKitConfig_enableNativeRedirection},
                                    {"disableNativeRedirection", "()V", (void *)Java_com_arthenica_ffmpegkit_FFmpegKitConfig_disableNativeRedirection},
@@ -268,6 +283,8 @@ JNINativeMethod configMethods[] = {{"enableNativeRedirection", "()V", (void *)Ja
                                    {"getNativePackageName", "()Ljava/lang/String;", (void *)Java_com_arthenica_ffmpegkit_FFmpegKitConfig_getNativePackageName},
                                    {"nativeFFmpegExecute", "(J[Ljava/lang/String;)I", (void *)Java_com_arthenica_ffmpegkit_FFmpegKitConfig_nativeFFmpegExecute},
                                    {"nativeFFmpegCancel", "(J)V", (void *)Java_com_arthenica_ffmpegkit_FFmpegKitConfig_nativeFFmpegCancel},
+                                   {"nativeRegisterSession", "(J)V", (void *)nativeRegisterSession},
+                                   {"nativeDeregisterSession", "(J)V", (void *)nativeDeregisterSession},
                                    {"nativeFFprobeExecute", "(J[Ljava/lang/String;)I", (void *)Java_com_arthenica_ffmpegkit_FFmpegKitConfig_nativeFFprobeExecute},
                                    {"nativeFFprobeGetMediaInformation", "(J[Ljava/lang/String;)[B", (void *)Java_com_arthenica_ffmpegkit_FFmpegKitConfig_nativeFFprobeGetMediaInformation},
                                    {"registerNewNativeFFmpegPipe", "(Ljava/lang/String;)I", (void *)Java_com_arthenica_ffmpegkit_FFmpegKitConfig_registerNewNativeFFmpegPipe},
@@ -329,15 +346,18 @@ static void avutil_log_format_line(void *avcl, int level, const char *fmt,
     av_bprint_init(part + 3, 0, 65536);
 
     if (*print_prefix && avc) {
+        // FFmpeg permits classes without a custom item_name callback.
         if (avc->parent_log_context_offset) {
             AVClass **parent = *(AVClass ***)(((uint8_t *)avcl) +
                                               avc->parent_log_context_offset);
             if (parent && *parent) {
-                av_bprintf(part + 0, "[%s @ %p] ", (*parent)->item_name(parent),
+                av_bprintf(part + 0, "[%s @ %p] ",
+                           (*parent)->item_name ? (*parent)->item_name(parent) : av_default_item_name(parent),
                            parent);
             }
         }
-        av_bprintf(part + 1, "[%s @ %p] ", avc->item_name(avcl), avcl);
+        av_bprintf(part + 1, "[%s @ %p] ",
+                   avc->item_name ? avc->item_name(avcl) : av_default_item_name(avcl), avcl);
     }
 
     if (*print_prefix && (level > AV_LOG_QUIET) && (flags & AV_LOG_PRINT_LEVEL))
@@ -522,12 +542,31 @@ void statisticsCallbackDataAdd(int frameNumber, float fps, float quality,
 }
 
 /**
- * Adds a session id to the session map.
+ * Registers one pending run of a session in the session map. The first
+ * registration of a session sets its slot to registered (1). A further one for
+ * the same id only raises the count, so a cancel that was already sent (2) is
+ * kept and covers this run too. Every registration needs exactly one
+ * removeSession call.
+ *
+ * The state of a session is a plain field in Kotlin. The fence here and the one
+ * a cancel starts with make sure that a thread that has seen the session RUNNING
+ * also finds this registration.
  *
  * @param id session id
  */
 void addSession(long id) {
-    atomic_store(&sessionMap[id % SESSION_MAP_SIZE], 1);
+    const long slot = id % SESSION_MAP_SIZE;
+    pthread_mutex_lock(&sessionRegistrationMutex);
+    if (sessionRegistrationCounts[slot] > 0 && sessionRegistrationIds[slot] == id) {
+        sessionRegistrationCounts[slot]++;
+    } else {
+        // THE SLOT IS FREE, OR TAKEN OVER FROM ANOTHER SESSION
+        sessionRegistrationIds[slot] = id;
+        sessionRegistrationCounts[slot] = 1;
+        atomic_store(&sessionMap[slot], 1);
+    }
+    pthread_mutex_unlock(&sessionRegistrationMutex);
+    atomic_thread_fence(memory_order_seq_cst);
 }
 
 /**
@@ -567,34 +606,50 @@ struct CallbackData *callbackDataRemove() {
 static void ffkit_stream_wake_sessions(void);
 
 /**
- * Removes a session id from the session map.
+ * Releases one registration of a session. The slot becomes free (0) with the
+ * last one. Does nothing if the slot does not belong to this session.
  *
  * @param id session id
  */
 void removeSession(long id) {
-    atomic_store(&sessionMap[id % SESSION_MAP_SIZE], 0);
+    const long slot = id % SESSION_MAP_SIZE;
+    pthread_mutex_lock(&sessionRegistrationMutex);
+    if (sessionRegistrationCounts[slot] > 0 && sessionRegistrationIds[slot] == id) {
+        sessionRegistrationCounts[slot]--;
+        if (sessionRegistrationCounts[slot] == 0) {
+            atomic_store(&sessionMap[slot], 0);
+        }
+    }
+    pthread_mutex_unlock(&sessionRegistrationMutex);
 }
 
 /**
- * Adds a cancel session request to the session map.
+ * Adds a cancel session request to the session map. Only a registered session
+ * (1) is switched to cancel (2). A free slot is never written, so a cancel for a
+ * completed, unknown or not yet submitted session leaves nothing behind for a
+ * later one.
  *
  * @param id session id
  */
 void cancelSession(long id) {
-    atomic_store(&sessionMap[id % SESSION_MAP_SIZE], 2);
+    short registered = 1;
+    atomic_thread_fence(memory_order_seq_cst);
+    atomic_compare_exchange_strong(&sessionMap[id % SESSION_MAP_SIZE], &registered, 2);
     ffkit_stream_wake_sessions();
 }
 
 /**
- * Adds a cancel session request for every running session to the session map.
- * Only sessions currently marked running (1) are switched to cancel (2); slots
- * that are idle (0) or already cancelling (2) are left untouched, and a session
- * that starts after this call claims its own slot and is therefore unaffected.
+ * Adds a cancel session request for every registered session to the session
+ * map. This includes sessions that are submitted but still wait for their
+ * executor. Slots that are free (0) or already cancelling (2) are left
+ * untouched, and a session submitted after this call claims its own slot and is
+ * therefore unaffected.
  */
 void cancelAllSessions(void) {
+    atomic_thread_fence(memory_order_seq_cst);
     for (int i = 0; i < SESSION_MAP_SIZE; i++) {
-        short running = 1;
-        atomic_compare_exchange_strong(&sessionMap[i], &running, 2);
+        short registered = 1;
+        atomic_compare_exchange_strong(&sessionMap[i], &registered, 2);
     }
     ffkit_stream_wake_sessions();
 }
@@ -1060,6 +1115,7 @@ static void ffkit_stream_add(FFKitStreamResource *resource) {
     pthread_mutex_unlock(&ffkitStreamRegistryMutex);
 }
 
+#ifdef USES_FFMPEG_KIT_PROTOCOLS
 static int ffkit_memory_open(int64_t id, int flags, void **opaque) {
     FFKitMemoryResource *resource = NULL;
     FFKitMemoryHandle *handle = NULL;
@@ -1314,6 +1370,7 @@ static int ffkit_stream_open(int64_t id, int flags, void **opaque) {
     *opaque = handle;
     return 0;
 }
+#endif
 
 /**
  * Checks whether the session that waits on a stream was cancelled. A session
@@ -1432,6 +1489,7 @@ static int ffkit_stream_read_bytes(FFKitStreamResource *resource, uint8_t *buf, 
     return bytesRead;
 }
 
+#ifdef USES_FFMPEG_KIT_PROTOCOLS
 static int ffkit_stream_read(void *opaque, unsigned char *buf, int size) {
     FFKitStreamHandle *handle = opaque;
     int eof = 0;
@@ -1491,6 +1549,7 @@ static int ffkit_stream_close(void *opaque) {
 
     return 0;
 }
+#endif
 
 /**
  * Wakes the sessions that wait on a stream, so that one cancelled while blocked
@@ -1866,6 +1925,30 @@ Java_com_arthenica_ffmpegkit_FFmpegKitConfig_getNativePackageName(
 }
 
 /**
+ * Registers one run of a session for cancellation. Called when an asynchronous
+ * session is submitted and before any other session starts running.
+ *
+ * @param env pointer to native method interface
+ * @param object reference to the class on which this method is invoked
+ * @param id session id
+ */
+static void JNICALL nativeRegisterSession(JNIEnv *env, jclass object, jlong id) {
+    addSession((long)id);
+}
+
+/**
+ * Releases the registration of one run of a session. Called once for every
+ * nativeRegisterSession call, before the session is marked as ended.
+ *
+ * @param env pointer to native method interface
+ * @param object reference to the class on which this method is invoked
+ * @param id session id
+ */
+static void JNICALL nativeDeregisterSession(JNIEnv *env, jclass object, jlong id) {
+    removeSession((long)id);
+}
+
+/**
  * Synchronously executes FFmpeg natively with arguments provided.
  *
  * @param env pointer to native method interface
@@ -1913,7 +1996,8 @@ Java_com_arthenica_ffmpegkit_FFmpegKitConfig_nativeFFmpegExecute(
     }
     argv[argumentCount] = NULL;
 
-    // REGISTER THE ID BEFORE STARTING THE SESSION
+    // THIS RUN HAS ITS OWN REGISTRATION NEXT TO THE ONE OF THE CALLER. IT KEEPS A
+    // CANCEL THAT ARRIVED BEFORE
     globalSessionId = (long)id;
     addSession((long)id);
 
@@ -1928,7 +2012,7 @@ Java_com_arthenica_ffmpegkit_FFmpegKitConfig_nativeFFmpegExecute(
     // RUN
     int returnCode = ffmpeg_execute(argumentCount, argv);
 
-    // ALWAYS REMOVE THE ID FROM THE MAP
+    // ALWAYS RELEASE THE REGISTRATION OF THIS RUN
     removeSession((long)id);
 
     // CLEANUP
@@ -1948,11 +2032,11 @@ Java_com_arthenica_ffmpegkit_FFmpegKitConfig_nativeFFmpegExecute(
 }
 
 /**
- * Cancels an ongoing FFmpeg operation natively.
+ * Cancels a submitted FFmpeg session that has not ended natively.
  *
  * @param env pointer to native method interface
  * @param object reference to the class on which this method is invoked
- * @param id session id
+ * @param id session id, or zero for all sessions
  */
 JNIEXPORT void JNICALL
 Java_com_arthenica_ffmpegkit_FFmpegKitConfig_nativeFFmpegCancel(JNIEnv *env,

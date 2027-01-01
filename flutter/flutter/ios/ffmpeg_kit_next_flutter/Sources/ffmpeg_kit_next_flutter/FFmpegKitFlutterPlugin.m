@@ -89,6 +89,10 @@ extern int const AbstractSessionDefaultTimeoutForAsynchronousMessagesInTransmit;
 @end
 static void UnregisterPluginStream(NSString *url) { [FFmpegKitConfig unregisterFFmpegKitStream:[[url substringFromIndex:[@"ffkitstream:" length]] longLongValue]]; }
 
+// Set on the queue of an execution that the application waits for. The library calls the completion callbacks on that
+// queue, but the application must not get a completion event for such an execution.
+static char ExecuteQueueKey;
+
 @implementation FFmpegKitFlutterPlugin {
     PluginState *pluginState;
     BOOL detached;
@@ -191,6 +195,8 @@ static void UnregisterPluginStream(NSString *url) { [FFmpegKitConfig unregisterF
 }
 
 - (void)emitSession:(id<Session>)session {
+    if (dispatch_get_specific(&ExecuteQueueKey) != NULL)
+        return;
     [pluginState finishAsyncSession:[session getSessionId]];
     NSDictionary *dictionary = [FFmpegKitFlutterPlugin toSessionDictionary:session];
     [pluginState emit:[FFmpegKitFlutterPlugin toStringDictionary:EVENT_COMPLETE_CALLBACK_EVENT withDictionary:dictionary]];
@@ -1056,17 +1062,44 @@ static void UnregisterPluginStream(NSString *url) { [FFmpegKitConfig unregisterF
     });
 }
 
+// Returns a queue for one execution that the application waits for. The library submits the session on it, so a cancel
+// reaches the session while it still waits, and a block added after that runs when the execution has ended.
+- (dispatch_queue_t)createExecuteQueue {
+    dispatch_queue_t queue = dispatch_queue_create("com.arthenica.ffmpegkit.flutter.execute", DISPATCH_QUEUE_SERIAL);
+    dispatch_set_target_queue(queue, asyncDispatchQueue);
+    dispatch_queue_set_specific(queue, &ExecuteQueueKey, &ExecuteQueueKey, NULL);
+    return queue;
+}
+
 - (void)ffmpegSessionExecute:(NSNumber*)sessionId result:(FlutterResult)result {
     AbstractSession *session = [self findSession:sessionId];
     if (session == nil) {
         result([FlutterError errorWithCode:@"SESSION_NOT_FOUND" message:@"Session not found." details:nil]);
     } else {
         if ([session isFFmpeg]) {
-            [self queueExecution:session
-                          result:result
-                         execute:^{
-                           [FFmpegKitConfig ffmpegExecute:(FFmpegSession *)session];
-                         }];
+            PluginState *state = pluginState;
+            PluginWork *work = [state queueWork:^{
+              [session cancel];
+            }];
+            // The library needs a submitted execution to run in any case. Started work is cancelled and drained at
+            // teardown, also while it still waits.
+            if (![state startWork:work]) {
+                [state finishWork:work];
+                result([FlutterError errorWithCode:@"PLUGIN_SHUTDOWN" message:@"The plugin is detached." details:nil]);
+                return;
+            }
+            dispatch_queue_t queue = [self createExecuteQueue];
+            @try {
+                [FFmpegKitConfig asyncFFmpegExecute:(FFmpegSession *)session onDispatchQueue:queue];
+            } @catch (NSException *exception) {
+                [state finishWork:work];
+                result([FlutterError errorWithCode:@"EXECUTION_FAILED" message:exception.reason details:nil]);
+                return;
+            }
+            dispatch_async(queue, ^{
+              result(nil);
+              [state finishWork:work];
+            });
         } else {
             result([FlutterError errorWithCode:@"NOT_FFMPEG_SESSION" message:@"A session is found but it does not have the correct type." details:nil]);
         }
@@ -1207,7 +1240,12 @@ static void UnregisterPluginStream(NSString *url) { [FFmpegKitConfig unregisterF
       NSString *packageName = [Packages getPackageName];
       NSString *packageNamePart = [packageName length] > 0 ? [NSString stringWithFormat:@"%@-", packageName] : @"";
       NSString *versionPart = ([version isKindOfClass:[NSString class]] && [version length] > 0) ? version : @"unknown";
-      NSLog(@"Loaded ffmpeg-kit-next-flutter-%@%@-%@-%@.", packageNamePart, PLATFORM_NAME, [ArchDetect getArch], versionPart);
+      #if TARGET_OS_MACCATALYST
+          NSString *osType = @"maccatalyst";
+      #else
+          NSString *osType = PLATFORM_NAME;
+      #endif
+      NSLog(@"Loaded ffmpeg-kit-next-flutter-%@%@%@-%@-%@-%@.", packageNamePart, osType, [ArchDetect getMinSdk], [ArchDetect getArch], versionPart, [FFmpegKitConfig getBuildDate]);
     });
 
     result(nil);

@@ -85,6 +85,12 @@ abstract class AbstractSession protected constructor(
     protected var future: Future<*>? = null
 
     /**
+     * Registrations of submitted tasks that had not started when the session was last registered.
+     * Also the lock that keeps discarding and registering together.
+     */
+    private val waitingRegistrations = ArrayList<SessionRegistration>()
+
+    /**
      * State of the session.
      */
     @JvmField
@@ -223,9 +229,7 @@ abstract class AbstractSession protected constructor(
     override fun getFuture(): Future<*>? = future
 
     override fun cancel() {
-        if (state == SessionState.RUNNING) {
-            FFmpegKit.cancel(sessionId)
-        }
+        FFmpegKit.cancel(sessionId)
     }
 
     /**
@@ -253,6 +257,28 @@ abstract class AbstractSession protected constructor(
      */
     internal fun setFuture(future: Future<*>?) {
         this.future = future
+    }
+
+    /**
+     * Registers one run of this session for cancellation, before it is submitted or starts running.
+     *
+     * A task whose Future was cancelled before it ran never releases its registration, so that is done
+     * here: otherwise an earlier cancel would reach the new run. A task that an executor discarded
+     * without cancelling its Future cannot be told from one that still waits. Its registration stays,
+     * and if this session is cancelled then, its later runs end as cancelled too. No other session is
+     * affected.
+     *
+     * @param submitted whether the run waits for an executor; false if it starts at once
+     */
+    @JvmSynthetic
+    internal fun registerRun(submitted: Boolean): SessionRegistration = synchronized(waitingRegistrations) {
+        waitingRegistrations.retainAll { it.stillWaiting() }
+        val registration = SessionRegistration(sessionId, submitted)
+        if (submitted) {
+            waitingRegistrations.add(registration)
+        }
+        FFmpegKitConfig.registerSession(sessionId)
+        registration
     }
 
     /**

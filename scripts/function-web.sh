@@ -705,6 +705,148 @@ get_web_bundle_library_search_flags() {
   done
 }
 
+# FFmpeg appends -l<lib> once per detected codec, so e.g. -lvpx lands in
+# EXTRALIBS-avcodec four times (vp8/vp9 decoder+encoder). Native linkers ignore
+# the repeats (lazy archive inclusion), but the web build links FFmpeg libraries
+# as -sSIDE_MODULE, which whole-includes static archives, so a repeated -l<lib>
+# pulls the same objects multiple times -> duplicate symbols.
+#
+# Deduplicate the -l<archive> tokens GLOBALLY across all EXTRALIBS lines, keeping
+# each on the first line it appears. FFmpeg links each shared lib against the
+# combined EXTRALIBS of itself and its dependencies (FFEXTRALIBS), so a token in
+# both EXTRALIBS-avcodec and EXTRALIBS-avfilter (e.g. -lwebpmux, pulled via the
+# tesseract -> leptonica -> libwebp chain) would whole-include the same archive
+# twice in libavfilter.so. Since every side module is combined into the main
+# module, each static archive only needs to be whole-included once anywhere; an
+# undefined reference in another side module resolves at the main-module link.
+# System libs (-lm) and -L search paths are left per-line (harmless when repeated).
+# -lz (pulled transitively via libpng's Libs.private) is dropped entirely:
+# emscripten gives side modules no system libraries or ports, so -lz cannot
+# resolve there. The zlib port is linked into the main module instead (see
+# create_web_main_module), which exports its symbols to the side modules.
+#
+# The global dedup alone still leaves copies across side modules: FFEXTRALIBS
+# also pulls in the EXTRALIBS line of every dependency, so libavdevice.so
+# whole-included the archives of avfilter, avformat and avcodec, and so on down
+# the chain. Every exported function costs a wasm table slot in every pthread
+# worker at load time (updateGOT), and the copies took the full bundle to ~99k
+# exports (~38k unique), enough to run workers out of memory. So each archive
+# on a library's own line is wrapped in $(if $(filter <lib>,$(NAME)),...): it
+# expands only while FFmpeg links that library. Libraries above it import the
+# symbols from its side module, which is one of their dylink dependencies.
+#
+# awk exits 0 even when none of its patterns match, so a change in the format of
+# config.mak would make the rewrite a silent no-op. The rewritten file is therefore
+# checked by a second awk run (verify=1) before it replaces config.mak: the build
+# fails if there are no <lib>_FFLIBS lines, a library named by a <lib>_FFLIBS line
+# has no EXTRALIBS-<lib>= line (so it was never rewritten), -lz is still listed, an
+# archive appears on more than one EXTRALIBS line, or an archive on a library's own
+# line is not wrapped for that library. Each problem is written to build.log, and
+# config.mak is left unchanged.
+rewrite_web_ffmpeg_extralibs() {
+  local CONFIG_FILE="$1"
+  local REWRITTEN_CONFIG="${CONFIG_FILE}.dedup"
+
+  if [[ ! -f "${CONFIG_FILE}" ]]; then
+    echo -e "\n(*) FFmpeg configure did not create ${CONFIG_FILE}, so its EXTRALIBS lines cannot be rewritten.\n" 1>>"${BASEDIR}"/build.log 2>&1
+    return 1
+  fi
+
+  local EXTRALIBS_AWK='
+    function is_archive(flag) {
+      return flag ~ /^-l/ && flag != "-lm" && flag != "-lpthread"
+    }
+
+    function scope_prefix(owner) {
+      return "$(if $(filter " owner ",$(NAME)),"
+    }
+
+    function rewrite_extralibs(value, owner,    tokens, count, i, flag, line_seen, result) {
+      count = split(value, tokens, " ")
+      for (i = 1; i <= count; i++) {
+        flag = tokens[i]
+        if (flag == "" || flag == "-lz") continue
+        if (is_archive(flag)) {
+          if (archives[flag]++) continue
+          if (owner in libraries) flag = scope_prefix(owner) flag ")"
+        } else if (line_seen[flag]++) {
+          continue
+        }
+        result = result (result == "" ? "" : " ") flag
+      }
+      return result
+    }
+
+    function report(problem) {
+      print "EXTRALIBS check: " problem
+      failed = 1
+    }
+
+    function verify_extralibs(value, variable, owner,    prefix, flag, start) {
+      prefix = scope_prefix(owner)
+      value = " " value
+      # An archive can follow a space or the comma inside its Make wrapper.
+      while (match(value, /[ ,]-l[^ )]+/)) {
+        flag = substr(value, RSTART + 1, RLENGTH - 1)
+        if (flag == "-lz") report("-lz is still listed on " variable)
+        if (is_archive(flag)) {
+          if (archives[flag]++) report(flag " is listed on more than one EXTRALIBS line")
+          start = RSTART - length(prefix) + 1
+          if ((owner in libraries) && (start < 1 || substr(value, start, length(prefix)) != prefix))
+            report(flag " on " variable " is not wrapped in " prefix "...)")
+        }
+        value = substr(value, RSTART + RLENGTH)
+      }
+    }
+
+    # Read config.mak twice so library owners are known before handling EXTRALIBS.
+    NR == FNR {
+      if (match($0, /^[a-z0-9]+_FFLIBS=/)) {
+        libraries[substr($0, 1, RLENGTH - length("_FFLIBS="))] = 1
+        have_libraries = 1
+      }
+      next
+    }
+
+    /^EXTRALIBS/ {
+      equals = index($0, "=")
+      variable = substr($0, 1, equals - 1)
+      owner = substr(variable, length("EXTRALIBS-") + 1)
+      value = substr($0, equals + 1)
+      if (verify) {
+        # Only the exact "EXTRALIBS-<lib>=" form counts as the line of library <lib>.
+        if ($0 ~ /^EXTRALIBS-[a-z0-9]+=/) has_extralibs_line[owner] = 1
+        verify_extralibs(value, variable, owner)
+      } else if (!index($0, "$(if $(filter ")) {
+        # Leave previously scoped lines intact on reruns.
+        $0 = substr($0, 1, equals) rewrite_extralibs(value, owner)
+      }
+    }
+
+    !verify { print }
+
+    END {
+      if (verify) {
+        if (!have_libraries) report("config.mak has no <lib>_FFLIBS lines")
+        # Without its EXTRALIBS-<lib>= line, a library was never rewritten above.
+        for (library in libraries) {
+          if (!(library in has_extralibs_line)) report("config.mak has no EXTRALIBS-" library "= line")
+        }
+        exit failed
+      }
+    }
+  '
+
+  # Verify the rewritten config in a fresh AWK process before replacing the original.
+  if ! awk "${EXTRALIBS_AWK}" "${CONFIG_FILE}" "${CONFIG_FILE}" >"${REWRITTEN_CONFIG}" 2>>"${BASEDIR}"/build.log ||
+     ! awk -v verify=1 "${EXTRALIBS_AWK}" "${REWRITTEN_CONFIG}" "${REWRITTEN_CONFIG}" 1>>"${BASEDIR}"/build.log 2>&1 ||
+     ! mv "${REWRITTEN_CONFIG}" "${CONFIG_FILE}" 2>>"${BASEDIR}"/build.log; then
+    rm -f "${REWRITTEN_CONFIG}"
+    echo -e "\n(*) FFmpeg source transformation \"EXTRALIBS deduplication and scoping\" failed. See the diagnostics above.\n" 1>>"${BASEDIR}"/build.log 2>&1
+    return 1
+  fi
+}
+
 get_web_ffmpeg_external_ldflags() {
   local FFMPEG_PKG_CONFIG_LIBS
 
@@ -731,6 +873,424 @@ get_web_ffmpeg_external_ldflags() {
   '
 }
 
+WEB_FFMPEG_MODULES=(libavdevice.so libavcodec.so libavfilter.so libavformat.so libavutil.so libswresample.so libswscale.so)
+
+# Reads one section of a WebAssembly file as decimal byte values, as od prints them,
+# and prints one line for each entry that matters here:
+#   tls <name>, weak <name>       flags of an export or import in the dylink.0 section
+#   import <name>
+#   export <name> <entry>         the entry as octal escapes for printf
+# Exits with 1 if the section ends too early or has an unknown entry.
+WEB_MODULE_SECTION_AWK='
+  function byte() {
+    if (position >= count) exit 1
+    return bytes[position++]
+  }
+
+  function number(    value, scale, part) {
+    value = 0
+    scale = 1
+    do {
+      part = byte()
+      value += (part % 128) * scale
+      scale *= 128
+    } while (part >= 128)
+    return value
+  }
+
+  function name(    length_left, text) {
+    text = ""
+    for (length_left = number(); length_left > 0; length_left--) text = text characters[byte()]
+    return text
+  }
+
+  function limits(    flags) {
+    flags = byte()
+    number()
+    if (flags % 2 == 1) number()
+    if (int(flags / 8) % 2 == 1) number()
+  }
+
+  function read_dylink(    kind, size, end, entries, entry, flags) {
+    if (name() != "dylink.0") return
+    while (position < count) {
+      kind = byte()
+      size = number()
+      end = position + size
+      if (kind == 3 || kind == 4) {
+        for (entries = number(); entries > 0; entries--) {
+          if (kind == 4) name()
+          entry = name()
+          flags = number()
+          if (kind == 3 && int(flags / 256) % 2 == 1) print "tls", entry
+          if (kind == 4 && flags % 2 == 1) print "weak", entry
+        }
+      }
+      position = end
+    }
+  }
+
+  function read_imports(    entries, kind) {
+    for (entries = number(); entries > 0; entries--) {
+      name()
+      print "import", name()
+      kind = byte()
+      if (kind == 0) number()                   # function
+      else if (kind == 1) { byte(); limits() }  # table
+      else if (kind == 2) limits()              # memory
+      else if (kind == 3) { byte(); byte() }    # global
+      else if (kind == 4) { byte(); number() }  # tag
+      else exit 1
+    }
+  }
+
+  function read_exports(    entries, start, entry, escapes) {
+    for (entries = number(); entries > 0; entries--) {
+      start = position
+      entry = name()
+      byte()
+      number()
+      escapes = ""
+      while (start < position) escapes = escapes octal[bytes[start++]]
+      print "export", entry, escapes
+    }
+  }
+
+  BEGIN {
+    for (i = 0; i < 256; i++) {
+      octal[i] = sprintf("\\%03o", i)
+      characters[i] = (i > 32 && i < 127) ? sprintf("%c", i) : octal[i]
+    }
+  }
+
+  { for (i = 1; i <= NF; i++) bytes[count++] = $i + 0 }
+
+  END {
+    if (section == 0) read_dylink()
+    if (section == 2) read_imports()
+    if (section == 7) read_exports()
+  }
+'
+
+# Decides which exports an FFmpeg module keeps:
+# - needed: what any module imports, the module itself included
+# - tls: thread-local data, which the loader sets up in every thread
+# - the public API of FFmpeg. avpriv_, swri_ and ff_ names are internal, and libaom has
+#   names that start with av1_.
+# - what the loader of Emscripten (libdylink.js) looks up in a side module
+# - the C++ runtime. When C++ libraries are enabled, one module contains a copy of it, and
+#   the wrapper, the main module and C++ applications use that copy. With a part of it,
+#   they would take the rest from another copy, and the two do not share their state,
+#   e.g. the ids of the locale facets.
+WEB_MODULE_ALLOWED_AWK='
+  function is_allowed(name) {
+    return (name in needed) || (name in tls) ||
+      name ~ /^(av|avcodec|avdevice|avfilter|avformat|avio|avsubtitle|avutil|swr|swresample|sws|swscale)_/ ||
+      name ~ /^(__wasm_call_ctors|__wasm_apply_data_relocs|__wasm_init_tls|_emscripten_tls_init|__set_stack_limits)$/ ||
+      name ~ /^(__em_|__start_em_|__stop_em_|orig[$])/ ||
+      name ~ /^_Z(T[VTIS]|TC|GV|GR|T[hv][n0-9_]*_)?(N[VK]*)?(St|S[abdiosE]|10__cxxabiv1)/ ||
+      name ~ /^(_ZT[IS]P?K?[a-z]|_ZT[IS]P?K?D|_Zn[wa]|_Zd[la]|__cxa_|__gxx_|_Unwind_)/ ||
+      name ~ /^(__dynamic_cast|__wasm_lpad_context)$/
+  }
+
+  $1 == "needed" { needed[$2] = 1; next }
+  $1 == "tls" { tls[$2] = 1; next }
+'
+
+# Prints the entries of WEB_MODULE_SECTION_AWK for a WebAssembly file, and the line
+# "section <offset> <offset of the content> <size of the content>" for its export section.
+read_web_module() (
+  set -o pipefail
+  FILE="$1"
+  FILE_SIZE=$(($(wc -c <"${FILE}"))) || exit 1
+  OFFSET=8
+
+  [[ "$(od -An -v -tx1 -N 8 "${FILE}" | tr -d ' \n')" == "0061736d01000000" ]] || exit 1
+
+  while ((OFFSET < FILE_SIZE)); do
+    # The section number, and the size of the content in one to five bytes
+    HEADER=($(od -An -v -tu1 -j "${OFFSET}" -N 6 "${FILE}"))
+    CONTENT_SIZE=0
+    HEADER_SIZE=1
+    while :; do
+      ((HEADER_SIZE < ${#HEADER[@]})) || exit 1
+      BYTE=${HEADER[HEADER_SIZE]}
+      CONTENT_SIZE=$((CONTENT_SIZE | (BYTE & 127) << (7 * (HEADER_SIZE - 1))))
+      HEADER_SIZE=$((HEADER_SIZE + 1))
+      ((BYTE >= 128)) || break
+    done
+    CONTENT_OFFSET=$((OFFSET + HEADER_SIZE))
+    ((CONTENT_OFFSET + CONTENT_SIZE <= FILE_SIZE)) || exit 1
+
+    SECTION=${HEADER[0]}
+    if ((SECTION == 7)); then
+      echo "section ${OFFSET} ${CONTENT_OFFSET} ${CONTENT_SIZE}"
+    fi
+    # dylink.0 is always the first section. Other custom sections are not read.
+    if ((SECTION == 2 || SECTION == 7 || (SECTION == 0 && OFFSET == 8))); then
+      od -An -v -tu1 -j "${CONTENT_OFFSET}" -N "${CONTENT_SIZE}" "${FILE}" |
+        LC_ALL=C awk -v section="${SECTION}" "${WEB_MODULE_SECTION_AWK}" || exit 1
+    fi
+    OFFSET=$((CONTENT_OFFSET + CONTENT_SIZE))
+  done
+)
+
+#
+# 1. directory for the lists
+# 2. module files
+#
+# Writes the entries of each module to <directory>/<name of the module>.
+read_web_modules() {
+  local LIST_DIRECTORY="$1"
+  local MODULE
+  shift
+
+  for MODULE in "$@"; do
+    if ! read_web_module "${MODULE}" >"${LIST_DIRECTORY}/${MODULE##*/}" 2>>"${BASEDIR}"/build.log; then
+      echo "${MODULE} is missing or is not a readable WebAssembly module"
+      return 1
+    fi
+  done
+}
+
+# Prints a number the way WebAssembly stores it.
+print_web_module_number() {
+  local NUMBER="$1"
+
+  while ((NUMBER >= 128)); do
+    printf "\\$(printf '%03o' $((NUMBER & 127 | 128)))"
+    NUMBER=$((NUMBER >> 7))
+  done
+  printf "\\$(printf '%03o' "${NUMBER}")"
+}
+
+#
+# 1. complete module
+# 2. list of its entries
+# 3. list of the needed names
+# 4. working directory
+# 5. installed module
+#
+limit_web_module() {
+  local SECTION_OFFSETS
+  local ENTRY
+  local ENTRIES="$4/entries"
+  local CONTENT="$4/content"
+  local ALL_COUNT
+  local KEPT_COUNT
+
+  LC_ALL=C awk "${WEB_MODULE_ALLOWED_AWK}"' $1 == "export" && is_allowed($2) { print $3 }' "$3" "$2" >"${ENTRIES}" || return 1
+  ALL_COUNT=$(grep -c '^export ' "$2")
+  KEPT_COUNT=$(($(wc -l <"${ENTRIES}")))
+  SECTION_OFFSETS=($(grep '^section ' "$2"))
+  if [[ ${#SECTION_OFFSETS[@]} -ne 4 ]]; then
+    echo "$1 has no export section"
+    return 1
+  fi
+
+  {
+    print_web_module_number "${KEPT_COUNT}"
+    while read -r ENTRY; do
+      printf "${ENTRY}"
+    done <"${ENTRIES}"
+  } >"${CONTENT}" || return 1
+
+  # The installed name is a link to the file with the version in its name. Writing through
+  # the link keeps both, and the file mode.
+  {
+    head -c "${SECTION_OFFSETS[1]}" "$1" &&
+      printf '\007' &&
+      print_web_module_number "$(($(wc -c <"${CONTENT}")))" &&
+      cat "${CONTENT}" &&
+      tail -c "+$((SECTION_OFFSETS[2] + SECTION_OFFSETS[3] + 1))" "$1"
+  } >"$5" || return 1
+
+  echo "${5##*/}: ${ALL_COUNT} exports, ${KEPT_COUNT} kept"
+}
+
+#
+# 1. working directory
+#
+limit_web_ffmpeg_modules() {
+  local WORK_DIRECTORY="$1"
+  local LIB_DIRECTORY="${LIB_INSTALL_BASE}/ffmpeg/lib"
+  local COMPLETE_DIRECTORY="${LIB_INSTALL_BASE}/ffmpeg/complete-modules"
+  local SOURCE_DIRECTORY="${COMPLETE_DIRECTORY}"
+  local MODULE
+
+  [[ -d "${COMPLETE_DIRECTORY}" ]] || SOURCE_DIRECTORY="${LIB_DIRECTORY}"
+  read_web_modules "${WORK_DIRECTORY}" "${WEB_FFMPEG_MODULES[@]/#/${SOURCE_DIRECTORY}/}" "${LIB_INSTALL_BASE}/ffmpeg-kit/lib/libffmpegkit.so" || return 1
+  awk '$1 == "import" { print "needed", $2 }' "${WORK_DIRECTORY}"/*.so >"${WORK_DIRECTORY}/needed" || return 1
+
+  if [[ ! -d "${COMPLETE_DIRECTORY}" ]]; then
+    # Renamed when it is finished, so an interrupted build leaves no incomplete set behind
+    initialize_folder "${COMPLETE_DIRECTORY}.new" || return 1
+    for MODULE in "${WEB_FFMPEG_MODULES[@]}"; do
+      cp -L "${LIB_DIRECTORY}/${MODULE}" "${COMPLETE_DIRECTORY}.new/${MODULE}" 2>&1 || return 1
+    done
+    mv "${COMPLETE_DIRECTORY}.new" "${COMPLETE_DIRECTORY}" 2>&1 || return 1
+  fi
+
+  for MODULE in "${WEB_FFMPEG_MODULES[@]}"; do
+    limit_web_module "${COMPLETE_DIRECTORY}/${MODULE}" "${WORK_DIRECTORY}/${MODULE}" "${WORK_DIRECTORY}/needed" "${WORK_DIRECTORY}" "${LIB_DIRECTORY}/${MODULE}" || return 1
+  done
+}
+
+# Prints "provided <name>" for each function that the JavaScript of Emscripten provides to
+# the modules. A stub only forwards to a function that a side module must provide.
+list_web_javascript_functions() (
+  set -o pipefail
+  tr ';' '\n' <"$1" | LC_ALL=C awk '
+    match($0, /_[A-Za-z0-9_$]+\.stub *= *true/) {
+      stub = substr($0, RSTART + 1, RLENGTH - 1)
+      sub(/\.stub.*/, "", stub)
+      stubs[stub] = 1
+    }
+
+    {
+      line = $0
+      if (!found && match(line, /wasmImports *= *[{]/)) {
+        found = inside = 1
+        line = substr(line, RSTART + RLENGTH)
+      }
+      if (inside) {
+        end = index(line, "}")
+        table = table " " (end ? substr(line, 1, end - 1) : line)
+        if (end) inside = 0
+      }
+    }
+
+    END {
+      if (!found) exit 1
+      gsub(/\/[*]+[^*]*[*]+\//, "", table)
+      count = split(table, entries, ",")
+      for (i = 1; i <= count; i++) {
+        entry = entries[i]
+        sub(/:.*/, "", entry)
+        gsub(/["\047 \t\r]/, "", entry)
+        if (entry != "" && !(entry in stubs)) print "provided", entry
+      }
+    }
+  '
+)
+
+#
+# 1. working directory
+# 2. lib directory of the package
+#
+# Every import must have a provider, and no other export may be left. Prints up to 20
+# problems.
+check_web_modules() {
+  local WORK_DIRECTORY="$1"
+  local LIB_DIRECTORY="$2"
+  local JAVASCRIPT_FILE="${LIB_DIRECTORY}/libffmpegkit.js"
+  local NAME
+  local MODULES=("${WEB_FFMPEG_MODULES[@]}" libffmpegkit.so libffmpegkit.wasm)
+
+  read_web_modules "${WORK_DIRECTORY}" "${MODULES[@]/#/${LIB_DIRECTORY}/}" || return 1
+  if ! list_web_javascript_functions "${JAVASCRIPT_FILE}" >"${WORK_DIRECTORY}/provided" 2>>"${BASEDIR}"/build.log; then
+    echo "${JAVASCRIPT_FILE} has no wasmImports table that this script can read"
+    return 1
+  fi
+  # What the loader itself passes to a side module
+  for NAME in memory __indirect_function_table __memory_base __table_base __stack_pointer __cpp_exception __c_longjmp; do
+    echo "provided ${NAME}"
+  done >>"${WORK_DIRECTORY}/provided"
+  awk '$1 == "export" { print "provided", $2 }' "${WORK_DIRECTORY}"/lib* >>"${WORK_DIRECTORY}/provided" || return 1
+  awk '$1 == "import" { print "needed", $2 }' "${WORK_DIRECTORY}"/lib* >"${WORK_DIRECTORY}/needed" || return 1
+
+  for NAME in "${MODULES[@]}"; do
+    LC_ALL=C awk -v module="${NAME}" "${WEB_MODULE_ALLOWED_AWK}"'
+      $1 == "provided" { provided[$2] = 1 }
+      $1 == "weak" { weak[$2] = 1 }
+      $1 == "import" && !($2 in provided) && !($2 in weak) && !reported[$2]++ {
+        print module " needs " $2 ", which no other part of the build provides"
+      }
+      $1 == "export" && module !~ /^libffmpegkit/ && !is_allowed($2) {
+        print module " still exports " $2 ", which no other module needs"
+      }
+    ' "${WORK_DIRECTORY}/needed" "${WORK_DIRECTORY}/provided" "${WORK_DIRECTORY}/${NAME}" >>"${WORK_DIRECTORY}/problems" || return 1
+  done
+  awk '
+    NR <= 20 { print }
+    END {
+      if (NR > 20) print "and " (NR - 20) " more"
+      exit NR > 0
+    }
+  ' "${WORK_DIRECTORY}/problems"
+}
+
+#
+# 1. working directory
+# 2. lib directory of the package
+# 3. log of the link of the main module
+#
+# Emscripten names the symbols that the link did not find, but not the modules that need
+# them.
+explain_web_link_failure() {
+  local MODULE
+  local MODULES=("${WEB_FFMPEG_MODULES[@]}" libffmpegkit.so)
+
+  read_web_modules "$1" "${MODULES[@]/#/$2/}" || return 0
+  sed -n 's/.*undefined symbol: \([A-Za-z0-9_$.]*\).*/missing \1/p' "$3" >"$1/missing"
+  for MODULE in "${MODULES[@]}"; do
+    awk -v module="${MODULE}" '
+      $1 == "missing" { missing[$2] = 1 }
+      $1 == "import" && ($2 in missing) && !reported[$2]++ {
+        print module " needs " $2 ", which no other part of the build provides"
+      }
+    ' "$1/missing" "$1/${MODULE}"
+  done
+}
+
+#
+# 1. function to run. Its first argument is an empty working directory.
+# 2. its other arguments
+#
+run_with_web_module_directory() {
+  local FUNCTION="$1"
+  local WORK_DIRECTORY
+  local RESULT
+  shift
+
+  WORK_DIRECTORY="$(mktemp -d "${TMPDIR:-/tmp}/ffmpeg-kit-web-modules.XXXXXX")" || return 1
+  "${FUNCTION}" "${WORK_DIRECTORY}" "$@"
+  RESULT=$?
+  rm -rf "${WORK_DIRECTORY}"
+  return ${RESULT}
+}
+
+print_web_module_problems() {
+  echo -e "\n(*) The FFmpeg and FFmpegKit modules do not fit together:\n$1\n"
+  echo -e "\n(*) The FFmpeg and FFmpegKit modules do not fit together:\n$1\n" 1>>"${BASEDIR}"/build.log 2>&1
+}
+
+# A side module linked with -sSIDE_MODULE=1 exports every symbol, and every export costs
+# memory in every pthread worker. So the FFmpeg modules keep only the exports described at
+# WEB_MODULE_ALLOWED_AWK; nothing but their export section changes. What is needed is known
+# when libffmpegkit.so is linked. The complete modules stay in ffmpeg/complete-modules,
+# outside the bundle: a later build of the wrapper alone can need other functions and
+# starts from them. scripts/web/ffmpeg.sh deletes them together with the rest of the
+# previous FFmpeg installation.
+limit_web_ffmpeg_exports() {
+  local RESULT
+
+  if ! RESULT="$(run_with_web_module_directory limit_web_ffmpeg_modules)"; then
+    print_web_module_problems "${RESULT}"
+    return 1
+  fi
+  echo -e "INFO: Limited the exports of the FFmpeg modules\n${RESULT}\n" 1>>"${BASEDIR}"/build.log 2>&1
+}
+
+verify_web_module_exports() {
+  local RESULT
+
+  if ! RESULT="$(run_with_web_module_directory check_web_modules "$1")"; then
+    print_web_module_problems "${RESULT}"
+    return 1
+  fi
+}
+
 create_web_main_module() {
   local FFMPEG_KIT_MAIN_MODULE_LIB_DIRECTORY="$1"
   local FFMPEG_KIT_MAIN_MODULE_OUTPUT_DIRECTORY="${2:-$1}"
@@ -744,6 +1304,8 @@ create_web_main_module() {
   local MAIN_MODULE_FLAGS=()
   local WEB_LINKAGE_MODE
   local ZLIB_PORT_FLAGS=()
+  local LINK_LOG="${FFMPEG_KIT_MAIN_MODULE_OUTPUT_DIRECTORY}/libffmpegkit.link.log"
+  local LINK_RESULT
 
   WEB_LINKAGE_MODE="$(get_web_linkage_mode)"
   validate_web_ffmpegkit_library "${FFMPEG_KIT_MAIN_MODULE_LIB_DIRECTORY}" || return 1
@@ -827,7 +1389,20 @@ create_web_main_module() {
     "${LINK_INPUTS[@]}" \
     "${FFMPEG_EXTERNAL_LDFLAGS_ARRAY[@]}" \
     "${LINK_TRAILER[@]}" \
-    1>>"${BASEDIR}"/build.log 2>&1 || return 1
+    1>"${LINK_LOG}" 2>&1
+  LINK_RESULT=$?
+  cat "${LINK_LOG}" 1>>"${BASEDIR}"/build.log 2>&1
+
+  if [[ ${LINK_RESULT} -ne 0 ]]; then
+    if ! web_linkage_is_static; then
+      local MISSING_SYMBOLS
+      MISSING_SYMBOLS="$(run_with_web_module_directory explain_web_link_failure "${FFMPEG_KIT_MAIN_MODULE_OUTPUT_DIRECTORY}" "${LINK_LOG}")"
+      [[ -n ${MISSING_SYMBOLS} ]] && print_web_module_problems "${MISSING_SYMBOLS}"
+    fi
+    rm -f "${LINK_LOG}"
+    return 1
+  fi
+  rm -f "${LINK_LOG}"
 
   local OUTPUT
   for OUTPUT in libffmpegkit.js libffmpegkit.wasm; do
@@ -877,6 +1452,10 @@ create_web_bundle() {
 
   validate_web_ffmpegkit_library "${LIB_INSTALL_BASE}/ffmpeg-kit/lib" || return 1
 
+  if ! web_linkage_is_static; then
+    limit_web_ffmpeg_exports || return 1
+  fi
+
   initialize_folder "${FFMPEG_KIT_BUNDLE_LIB_DIRECTORY}" || return 1
   initialize_folder "${FFMPEG_KIT_BUNDLE_DIST_DIRECTORY}" || return 1
 
@@ -887,7 +1466,12 @@ create_web_bundle() {
     done
   fi
 
-  create_web_main_module "${LIB_INSTALL_BASE}/ffmpeg-kit/lib" "${FFMPEG_KIT_BUNDLE_LIB_DIRECTORY}" || return 1
+  if ! create_web_main_module "${LIB_INSTALL_BASE}/ffmpeg-kit/lib" "${FFMPEG_KIT_BUNDLE_LIB_DIRECTORY}" ||
+    { ! web_linkage_is_static && ! verify_web_module_exports "${FFMPEG_KIT_BUNDLE_LIB_DIRECTORY}"; }; then
+    # DO NOT LEAVE AN INCOMPLETE PACKAGE BEHIND
+    rm -rf "${BASEDIR}/prebuilt/$(get_bundle_directory)" 1>>"${BASEDIR}"/build.log 2>&1
+    return 1
+  fi
 
   # Ship the hand-written JS binding layer plus its TypeScript declarations next to
   # lib/. The worker imports ../lib/libffmpegkit.js, so dist/ and lib/ must remain

@@ -21,8 +21,15 @@
 #import "LogCallback.h"
 #import "MediaInformation.h"
 
+/**
+ * Atomic for the same reason as the fields of AbstractSession that a run writes.
+ * The property also provides the public setMediaInformation: method.
+ */
+@interface MediaInformationSession ()
+@property(atomic, strong) MediaInformation *mediaInformation;
+@end
+
 @implementation MediaInformationSession {
-    MediaInformation *_mediaInformation;
     MediaInformationSessionCompleteCallback _completeCallback;
 }
 
@@ -54,11 +61,7 @@
 }
 
 - (MediaInformation *)getMediaInformation {
-    return _mediaInformation;
-}
-
-- (void)setMediaInformation:(MediaInformation *)mediaInformation {
-    _mediaInformation = mediaInformation;
+    return self.mediaInformation;
 }
 
 - (MediaInformationSessionCompleteCallback)getCompleteCallback {

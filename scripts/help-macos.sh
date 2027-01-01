@@ -17,7 +17,7 @@ When compilation ends, libraries are created under the prebuilt folder.\n"
   echo -e "Usage: ./$COMMAND ${PROFILE_USAGE}[OPTION]...\n"
   echo -e "Specify environment variables as VARIABLE=VALUE to override default build options.\n"
 
-  display_help_options "${PROFILE_OPTION}" "  -x, --xcframework\t\tbuild xcframework bundles instead of framework bundles" "      --spm\t\t\t\tcreate a local Swift package (Package.swift) next to xcframeworks; requires -x" "      --jobs=N\t\t\t\tnumber of jobs to run [auto]" "      --target=macos sdk version\toverride minimum deployment target [11.0 with SDK 27+; 10.15 with SDK 26]" "      --package-name=name\t\tset FFmpegKit package name in the native build [empty]" "      --no-ffmpeg-kit-protocols\t\tdisable custom ffmpeg-kit protocols (ffkitmem, ffkitstream) [no]"
+  display_help_options "${PROFILE_OPTION}" "  -x, --xcframework\t\tbuild xcframework bundles instead of framework bundles" "      --spm\t\t\t\tcreate a local Swift package (Package.swift) next to xcframeworks; requires -x" "      --jobs=N\t\t\t\tnumber of jobs to run [auto]" "      --target=macos sdk version\toverride minimum deployment target [10.15; 11.0 with SDK 27+, 12.0 with libplacebo or moltenvk]" "      --package-name=name\t\tset FFmpegKit package name in the native build [empty]" "      --no-ffmpeg-kit-protocols\t\tdisable custom ffmpeg-kit protocols (ffkitmem, ffkitstream) [no]"
   display_help_licensing
 
   echo -e "Architectures:"
@@ -32,11 +32,11 @@ When compilation ends, libraries are created under the prebuilt folder.\n"
   echo -e "  --enable-lib-macos-avfoundation\tbuild with built-in Apple AVFoundation support [no]"
   echo -e "  --enable-lib-macos-bzip2\tbuild with built-in bzip2 support [no]"
   echo -e "  --enable-lib-macos-videotoolbox\tbuild with built-in Apple VideoToolbox support [no]"
+  echo -e "  --enable-lib-macos-metal\tbuild with built-in Apple Metal support [no]"
   echo -e "  --enable-lib-macos-zlib\tbuild with built-in zlib [no]"
   echo -e "  --enable-lib-macos-libiconv\tbuild with built-in libiconv [no]"
   echo -e "  --enable-lib-macos-coreimage\tbuild with built-in Apple CoreImage support [no]"
   echo -e "  --enable-lib-macos-opencl\tbuild with built-in OpenCL [no]"
-  echo -e "  --enable-lib-macos-opengl\tbuild with built-in OpenGL [no]"
 
   display_help_common_libraries
   display_help_gpl_libraries

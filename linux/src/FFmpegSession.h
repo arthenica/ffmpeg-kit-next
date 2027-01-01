@@ -23,6 +23,7 @@
 #include "AbstractSession.h"
 #include "FFmpegSessionCompleteCallback.h"
 #include "StatisticsCallback.h"
+#include <mutex>
 
 namespace ffmpegkit {
 
@@ -91,6 +92,8 @@ class FFmpegSession : public AbstractSession {
      * asynchronous messages that are not delivered yet, this method waits for
      * them until the given timeout.
      *
+     * The returned list is a copy. It does not change when new statistics arrive.
+     *
      * @param waitTimeout wait timeout for asynchronous messages in milliseconds
      * @return list of statistics entries generated for this session
      */
@@ -102,6 +105,8 @@ class FFmpegSession : public AbstractSession {
      * them until DefaultTimeoutForAsynchronousMessagesInTransmit
      * expires.
      *
+     * The returned list is a copy. It does not change when new statistics arrive.
+     *
      * @return list of statistics entries generated for this session
      */
     std::shared_ptr<std::list<std::shared_ptr<ffmpegkit::Statistics>>> getAllStatistics();
@@ -110,6 +115,8 @@ class FFmpegSession : public AbstractSession {
      * Returns all statistics entries delivered for this session. Note that if
      * there are asynchronous messages that are not delivered yet, this method
      * will not wait for them and will return immediately.
+     *
+     * The returned list is a copy. It does not change when new statistics arrive.
      *
      * @return list of statistics entries received for this session
      */
@@ -170,7 +177,8 @@ class FFmpegSession : public AbstractSession {
 
     ffmpegkit::StatisticsCallback _statisticsCallback;
     FFmpegSessionCompleteCallback _completeCallback;
-    std::shared_ptr<std::list<std::shared_ptr<ffmpegkit::Statistics>>> _statistics;
+    std::list<std::shared_ptr<ffmpegkit::Statistics>> _statistics;
+    std::mutex _statisticsMutex; // guards _statistics
 };
 
 } // namespace ffmpegkit

@@ -78,6 +78,9 @@
 #include "StreamInformation.h"
 #include "json/Value.h"
 
+// Defined in FFmpegKitConfig.cpp. Not in a header, because it is not public C++ API.
+bool ffkit_stream_output_has_data(const long streamId);
+
 using namespace emscripten;
 using namespace ffmpegkit;
 
@@ -649,6 +652,14 @@ val streamOutput_read(FFmpegKitStreamOutput &self, const int maxBytes, const int
     return toUint8Array(*result);
 }
 
+// Whether a read would find data. read(0) returns null both for a stream that holds
+// data and for one that has none yet; the Flutter plugin has to tell them apart. Not
+// public API. The id is the number after the scheme in the stream's URL.
+bool streamOutput_hasData(FFmpegKitStreamOutput &self) {
+    const std::string url = self.getUrl();
+    return ffkit_stream_output_has_data(std::stol(url.substr(url.find(':') + 1)));
+}
+
 // ---- Live log / statistics event buffering ----------------------------------
 // The native LogCallback/StatisticsCallback std::functions fire on FFmpegKit's
 // dedicated callback pthread (see enableRedirection in FFmpegKitConfig.cpp), which
@@ -1054,6 +1065,9 @@ EMSCRIPTEN_BINDINGS(ffmpegkit_bindings) {
     function("_ffmpegkitDrainStatisticsEvents", &config_drainStatisticsEvents);
     function("_ffmpegkitPendingEventCount", &config_pendingEventCount);
     function("_ffmpegkitSetSessionDeletedCallback", &config_setSessionDeletedCallback);
+
+    // Internal stream query for the Flutter plugin, see streamOutput_hasData.
+    function("_ffmpegkitStreamOutputHasData", &streamOutput_hasData);
 }
 
 /*

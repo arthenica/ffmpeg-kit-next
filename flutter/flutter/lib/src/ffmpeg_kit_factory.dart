@@ -114,7 +114,7 @@ class FFmpegKitFactory {
     }
   }
 
-  static String getVersion() => "9.0.2";
+  static String getVersion() => "9.1.0";
 
   static LogRedirectionStrategy? getLogRedirectionStrategy(int? sessionId) =>
       logRedirectionStrategyMap[sessionId];

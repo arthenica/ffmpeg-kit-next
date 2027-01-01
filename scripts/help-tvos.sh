@@ -17,7 +17,7 @@ set explicitly. When compilation ends, libraries are created under the prebuilt 
   echo -e "Usage: ./$COMMAND ${PROFILE_USAGE}[OPTION]...\n"
   echo -e "Specify environment variables as VARIABLE=VALUE to override default build options.\n"
 
-  display_help_options "${PROFILE_OPTION}" "  -x, --xcframework\t\tbuild xcframework bundles instead of framework bundles" "      --spm\t\t\tcreate a local Swift package (Package.swift) next to xcframeworks; requires -x" "      --jobs=N\t\t\tnumber of jobs to run [auto]" "      --target=tvos sdk version\toverride minimum deployment target [15.0 with SDK 27+; 11.0 with SDK 26]" "      --package-name=name\t\tset FFmpegKit package name in the native build [empty]" "      --no-ffmpeg-kit-protocols\tdisable custom ffmpeg-kit protocols (ffkitmem, ffkitstream) [no]"
+  display_help_options "${PROFILE_OPTION}" "  -x, --xcframework\t\tbuild xcframework bundles instead of framework bundles" "      --spm\t\t\tcreate a local Swift package (Package.swift) next to xcframeworks; requires -x" "      --jobs=N\t\t\tnumber of jobs to run [auto]" "      --target=tvos sdk version\toverride minimum deployment target [11.0; 15.0 with SDK 27+, libplacebo or moltenvk]" "      --package-name=name\t\tset FFmpegKit package name in the native build [empty]" "      --no-ffmpeg-kit-protocols\tdisable custom ffmpeg-kit protocols (ffkitmem, ffkitstream) [no]"
   display_help_licensing
 
   echo -e "Architectures:"
@@ -32,6 +32,7 @@ set explicitly. When compilation ends, libraries are created under the prebuilt 
   echo -e "  --enable-lib-tvos-audiotoolbox\tbuild with built-in Apple AudioToolbox support [no]"
   echo -e "  --enable-lib-tvos-bzip2\tbuild with built-in bzip2 support [no]"
   echo -e "  --enable-lib-tvos-videotoolbox\tbuild with built-in Apple VideoToolbox support [no]"
+  echo -e "  --enable-lib-tvos-metal\tbuild with built-in Apple Metal support [no]"
   echo -e "  --enable-lib-tvos-zlib\tbuild with built-in zlib [no]"
   echo -e "  --enable-lib-tvos-libiconv\tbuild with built-in libiconv [no]"
 

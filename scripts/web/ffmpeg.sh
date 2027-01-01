@@ -201,11 +201,6 @@ for library in {0..61} ${LIBRARY_VVENC} ${LIBRARY_LIBSVTAV1} ${LIBRARY_LIBJXL} $
       LDFLAGS+=" $(pkg-config --libs-only-L rubberband 2>>"${BASEDIR}"/build.log)"
       CONFIGURE_POSTFIX+=" --enable-librubberband"
       ;;
-    sdl)
-      CFLAGS+=" $(pkg-config --cflags sdl2 2>>"${BASEDIR}"/build.log)"
-      LDFLAGS+=" $(pkg-config --libs-only-L sdl2 2>>"${BASEDIR}"/build.log)"
-      CONFIGURE_POSTFIX+=" --enable-sdl2"
-      ;;
     shine)
       CFLAGS+=" $(pkg-config --cflags shine 2>>"${BASEDIR}"/build.log)"
       LDFLAGS+=" $(pkg-config --libs-only-L shine 2>>"${BASEDIR}"/build.log)"
@@ -354,7 +349,8 @@ fi
 
 echo -n -e "\n${LIB_NAME}: "
 
-if [[ -z ${NO_WORKSPACE_CLEANUP_ffmpeg} ]]; then
+# OBJECT FILES OF ANOTHER ARCHITECTURE CAN NOT BE LINKED, SO THEY ARE CLEANED EVEN WHEN CLEANUP IS DISABLED
+if [[ -z ${NO_WORKSPACE_CLEANUP_ffmpeg} ]] || ! grep -qxF "prefix=${FFMPEG_LIBRARY_PATH}" "${BASEDIR}/src/${LIB_NAME}/ffbuild/config.mak" 2>/dev/null; then
   echo -e "INFO: Cleaning workspace for ${LIB_NAME}\n" 1>>"${BASEDIR}"/build.log 2>&1
   make distclean 2>/dev/null 1>/dev/null
 
@@ -375,9 +371,11 @@ git checkout libavutil 1>>"${BASEDIR}"/build.log 2>&1
 # archives, so linking both duplicates every common symbol in libavcodec.so.
 # The legacy combined libtheora.a contains the full th_* API exactly once.
 ${SED_INLINE} 's|-ltheoraenc -ltheoradec|-ltheora|g' configure 1>>"${BASEDIR}"/build.log 2>&1 || return 1
+verify_ffmpeg_transformation "${BASEDIR}"/src/"${LIB_NAME}"/configure "th_info_init -ltheora -logg" "unified libtheora archive" "-ltheoraenc -ltheoradec" || return 1
 
 # 1. Use thread local log levels
 ${SED_INLINE} 's/static atomic_int av_log_level/__thread atomic_int av_log_level/g' "${BASEDIR}"/src/"${LIB_NAME}"/libavutil/log.c 1>>"${BASEDIR}"/build.log 2>&1 || return 1
+verify_ffmpeg_transformation "${BASEDIR}"/src/"${LIB_NAME}"/libavutil/log.c "__thread atomic_int av_log_level" "thread-local av_log_level" "static atomic_int av_log_level" || return 1
 
 # 2. Enable ffmpeg-kit protocols
 if [[ ${NO_FFMPEG_KIT_PROTOCOLS} == "1" ]]; then
@@ -424,6 +422,7 @@ emconfigure ./configure \
   ${SIZE_OPTIONS} \
   ${DEBUG_OPTIONS} \
   --disable-programs \
+  --disable-sdl2 \
   --disable-doc \
   --disable-htmlpages \
   --disable-manpages \
@@ -448,53 +447,11 @@ if [[ $? -ne 0 ]]; then
   exit 1
 fi
 
-# FFmpeg appends -l<lib> once per detected codec, so e.g. -lvpx lands in
-# EXTRALIBS-avcodec four times (vp8/vp9 decoder+encoder). Native linkers ignore
-# the repeats (lazy archive inclusion), but the web build links FFmpeg libraries
-# as -sSIDE_MODULE, which whole-includes static archives, so a repeated -l<lib>
-# pulls the same objects multiple times -> duplicate symbols.
-#
-# Deduplicate the -l<archive> tokens GLOBALLY across all EXTRALIBS lines, keeping
-# each on the first line it appears. FFmpeg links each shared lib against the
-# combined EXTRALIBS of itself and its dependencies (FFEXTRALIBS), so a token in
-# both EXTRALIBS-avcodec and EXTRALIBS-avfilter (e.g. -lwebpmux, pulled via the
-# tesseract -> leptonica -> libwebp chain) would whole-include the same archive
-# twice in libavfilter.so. Since every side module is combined into the main
-# module, each static archive only needs to be whole-included once anywhere; an
-# undefined reference in another side module resolves at the main-module link.
-# System libs (-lm) and -L search paths are left per-line (harmless when repeated).
-# -lz (pulled transitively via libpng's Libs.private) is dropped entirely:
-# emscripten gives side modules no system libraries or ports, so -lz cannot
-# resolve there. The zlib port is linked into the main module instead (see
-# create_web_main_module), which exports its symbols to the side modules.
-if [[ -f ffbuild/config.mak ]]; then
-  awk '
-    /^EXTRALIBS/ {
-      eq = index($0, "=")
-      n = split(substr($0, eq + 1), tok, " ")
-      out = ""
-      delete lineseen
-      for (i = 1; i <= n; i++) {
-        t = tok[i]
-        if (t == "" || t == "-lz") continue
-        if (t !~ /^-l/ || t == "-lm" || t == "-lpthread") {
-          # non-library flags (-L, -s..., -pthread) and system libs: per-line dedup
-          if (t in lineseen) continue
-          lineseen[t] = 1
-        } else {
-          # our static-archive -l<name>: global dedup across all EXTRALIBS lines
-          if (t in globalseen) continue
-          globalseen[t] = 1
-          lineseen[t] = 1
-        }
-        out = (out == "" ? t : out " " t)
-      }
-      print substr($0, 1, eq) out
-      next
-    }
-    { print }
-  ' ffbuild/config.mak >ffbuild/config.mak.dedup && mv ffbuild/config.mak.dedup ffbuild/config.mak || exit 1
+if [[ ${NO_FFMPEG_KIT_PROTOCOLS} != "1" ]]; then
+  verify_ffmpeg_kit_protocol_registration ffkitmem ffkitstream || return 1
 fi
+
+rewrite_web_ffmpeg_extralibs ffbuild/config.mak || exit 1
 
 if [[ -z ${NO_OUTPUT_REDIRECTION} ]]; then
   emmake make -j$(get_cpu_count) 1>>"${BASEDIR}"/build.log 2>&1

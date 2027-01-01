@@ -69,7 +69,7 @@ CONFIGURE_POSTFIX=""
 HIGH_PRIORITY_INCLUDES=""
 
 # SET CONFIGURE OPTIONS
-for library in {0..96}; do
+for library in {0..96} {99..102}; do
   if [[ ${ENABLED_LIBRARIES[$library]} -eq 1 ]]; then
     ENABLED_LIBRARY=$(get_library_name ${library})
 
@@ -135,9 +135,6 @@ for library in {0..96}; do
       ;;
     linux-rubberband)
       CONFIGURE_POSTFIX+=" --enable-librubberband"
-      ;;
-    linux-sdl)
-      CONFIGURE_POSTFIX+=" --enable-sdl2"
       ;;
     linux-shine)
       CONFIGURE_POSTFIX+=" --enable-libshine"
@@ -215,6 +212,11 @@ for library in {0..96}; do
       LDFLAGS+=" $(pkg-config --libs --static lc3 2>>"${BASEDIR}"/build.log)"
       CONFIGURE_POSTFIX+=" --enable-liblc3"
       ;;
+    libplacebo)
+      CFLAGS+=" $(pkg-config --cflags libplacebo 2>>"${BASEDIR}"/build.log)"
+      LDFLAGS+=" $(pkg-config --libs --static libplacebo 2>>"${BASEDIR}"/build.log)"
+      CONFIGURE_POSTFIX+=" --enable-libplacebo"
+      ;;
     libsvtav1)
       CFLAGS+=" $(pkg-config --cflags SvtAv1Enc 2>>"${BASEDIR}"/build.log)"
       LDFLAGS+=" $(pkg-config --libs --static SvtAv1Enc 2>>"${BASEDIR}"/build.log)"
@@ -234,6 +236,17 @@ for library in {0..96}; do
       CFLAGS+=" $(pkg-config --cflags srt 2>>"${BASEDIR}"/build.log)"
       LDFLAGS+=" $(pkg-config --libs --static srt 2>>"${BASEDIR}"/build.log)"
       CONFIGURE_POSTFIX+=" --enable-libsrt"
+      ;;
+    vulkan-headers)
+      # FFMPEG COMPILES ITS BUILT-IN VULKAN SHADERS WITH A HOST glslang, WITHOUT IT 25 VULKAN COMPONENTS ARE SILENTLY DISABLED
+      HOST_GLSLANG_PATH=$(build_host_spirv_compiler)
+      if [[ $? -ne 0 ]] || [[ -z "${HOST_GLSLANG_PATH}" ]]; then
+        echo -e "\nERROR: Failed to build the host SPIR-V compiler needed by --enable-vulkan, see build.log\n"
+        echo -e "\nERROR: Failed to build the host SPIR-V compiler needed by --enable-vulkan\n" 1>>"${BASEDIR}"/build.log 2>&1
+        exit 1
+      fi
+      CFLAGS+=" $(pkg-config --cflags vulkan 2>>"${BASEDIR}"/build.log) -I$(host_spirv_headers_include_dir)"
+      CONFIGURE_POSTFIX+=" --enable-vulkan --glslc=${HOST_GLSLANG_PATH}"
       ;;
     x264)
       CFLAGS+=" $(pkg-config --cflags x264 2>>"${BASEDIR}"/build.log)"
@@ -288,8 +301,6 @@ for library in {0..96}; do
       CONFIGURE_POSTFIX+=" --disable-libopus"
     elif [[ ${library} -eq ${LIBRARY_LINUX_RUBBERBAND} ]]; then
       CONFIGURE_POSTFIX+=" --disable-librubberband"
-    elif [[ ${library} -eq ${LIBRARY_LINUX_SDL} ]]; then
-      CONFIGURE_POSTFIX+=" --disable-sdl2"
     elif [[ ${library} -eq ${LIBRARY_LINUX_SHINE} ]]; then
       CONFIGURE_POSTFIX+=" --disable-libshine"
     elif [[ ${library} -eq ${LIBRARY_LINUX_SNAPPY} ]]; then
@@ -328,12 +339,16 @@ for library in {0..96}; do
       CONFIGURE_POSTFIX+=" --disable-libjxl"
     elif [[ ${library} -eq ${LIBRARY_LIBLC3} ]]; then
       CONFIGURE_POSTFIX+=" --disable-liblc3"
+    elif [[ ${library} -eq ${LIBRARY_LIBPLACEBO} ]]; then
+      CONFIGURE_POSTFIX+=" --disable-libplacebo"
     elif [[ ${library} -eq ${LIBRARY_OPENH264} ]]; then
       CONFIGURE_POSTFIX+=" --disable-libopenh264"
     elif [[ ${library} -eq ${LIBRARY_OPENSSL} ]]; then
       CONFIGURE_POSTFIX+=" --disable-openssl"
     elif [[ ${library} -eq ${LIBRARY_SRT} ]]; then
       CONFIGURE_POSTFIX+=" --disable-libsrt"
+    elif [[ ${library} -eq ${LIBRARY_VULKAN_HEADERS} ]]; then
+      CONFIGURE_POSTFIX+=" --disable-vulkan"
     elif [[ ${library} -eq ${LIBRARY_X264} ]]; then
       CONFIGURE_POSTFIX+=" --disable-libx264"
     elif [[ ${library} -eq ${LIBRARY_ZIMG} ]]; then
@@ -377,7 +392,8 @@ if [[ -z ${FFMPEG_KIT_DEBUG} ]]; then
   if [[ -z ${NO_LINK_TIME_OPTIMIZATION} ]]; then
     DEBUG_OPTIONS="--disable-debug --enable-lto"
   else
-    DEBUG_OPTIONS="--disable-debug --disable-lto"
+    # LTO IS OFF BY DEFAULT. FFMPEG HAS NO --disable-lto OPTION
+    DEBUG_OPTIONS="--disable-debug"
   fi
 else
   DEBUG_OPTIONS="--enable-debug --disable-stripping"
@@ -385,7 +401,8 @@ fi
 
 echo -n -e "\n${LIB_NAME}: "
 
-if [[ -z ${NO_WORKSPACE_CLEANUP_ffmpeg} ]]; then
+# OBJECT FILES OF ANOTHER ARCHITECTURE CAN NOT BE LINKED, SO THEY ARE CLEANED EVEN WHEN CLEANUP IS DISABLED
+if [[ -z ${NO_WORKSPACE_CLEANUP_ffmpeg} ]] || ! grep -qxF "prefix=${FFMPEG_LIBRARY_PATH}" "${BASEDIR}/src/${LIB_NAME}/ffbuild/config.mak" 2>/dev/null; then
   echo -e "INFO: Cleaning workspace for ${LIB_NAME}\n" 1>>"${BASEDIR}"/build.log 2>&1
   make distclean 2>/dev/null 1>/dev/null
 
@@ -409,6 +426,7 @@ git checkout libavutil 1>>"${BASEDIR}"/build.log 2>&1
 
 # 1. Use thread local log levels
 ${SED_INLINE} 's/static atomic_int av_log_level/__thread atomic_int av_log_level/g' "${BASEDIR}"/src/"${LIB_NAME}"/libavutil/log.c 1>>"${BASEDIR}"/build.log 2>&1 || return 1
+verify_ffmpeg_transformation "${BASEDIR}"/src/"${LIB_NAME}"/libavutil/log.c "__thread atomic_int av_log_level" "thread-local av_log_level" "static atomic_int av_log_level" || return 1
 
 # 2. Enable ffmpeg-kit protocols
 if [[ ${NO_FFMPEG_KIT_PROTOCOLS} == "1" ]]; then
@@ -458,6 +476,7 @@ fi
   ${DEBUG_OPTIONS} \
   --disable-neon-clobber-test \
   --disable-programs \
+  --disable-sdl2 \
   --disable-doc \
   --disable-htmlpages \
   --disable-manpages \
@@ -484,6 +503,10 @@ fi
 
 if [[ $? -ne 0 ]]; then
   exit 1
+fi
+
+if [[ ${NO_FFMPEG_KIT_PROTOCOLS} != "1" ]]; then
+  verify_ffmpeg_kit_protocol_registration ffkitmem ffkitstream || return 1
 fi
 
 if [[ -z ${NO_OUTPUT_REDIRECTION} ]]; then

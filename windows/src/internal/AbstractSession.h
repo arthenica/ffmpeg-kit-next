@@ -21,6 +21,8 @@
 #define FFMPEG_KIT_INTERNAL_FFMPEG_KIT_ABSTRACT_SESSION_H
 
 #include "Session.h"
+#include <atomic>
+#include <mutex>
 
 namespace ffmpegkit {
 namespace internal {
@@ -117,6 +119,8 @@ class AbstractSession : public Session,
      * asynchronous messages that are not delivered yet, this method waits for
      * them until the given timeout.
      *
+     * The returned list is a copy. It does not change when new log entries arrive.
+     *
      * @param waitTimeout wait timeout for asynchronous messages in milliseconds
      * @return list of log entries generated for this session
      */
@@ -127,6 +131,8 @@ class AbstractSession : public Session,
      * asynchronous messages that are not delivered yet, this method waits for
      * them.
      *
+     * The returned list is a copy. It does not change when new log entries arrive.
+     *
      * @return list of log entries generated for this session
      */
     std::shared_ptr<std::list<std::shared_ptr<ffmpegkit::internal::Log>>> getAllLogs() const override;
@@ -135,6 +141,8 @@ class AbstractSession : public Session,
      * Returns all log entries delivered for this session. Note that if there
      * are asynchronous messages that are not delivered yet, this method will
      * not wait for them and will return immediately.
+     *
+     * The returned list is a copy. It does not change when new log entries arrive.
      *
      * @return list of log entries received for this session
      */
@@ -275,7 +283,12 @@ class AbstractSession : public Session,
     virtual bool isMediaInformation() const override;
 
     /**
-     * Cancels running the session.
+     * Cancels the session if it was submitted for execution and has not ended,
+     * including before it starts running. Has no effect otherwise.
+     * An FFmpeg session that waits ends as cancelled when its turn comes. FFprobe and
+     * media information sessions react to a cancel only while they wait for stream
+     * data. A cancel covers all pending runs of a session that was submitted more
+     * than once.
      */
     void cancel() override;
 
@@ -283,13 +296,14 @@ class AbstractSession : public Session,
     const long _sessionId;
     ffmpegkit::internal::LogCallback _logCallback;
     std::chrono::time_point<std::chrono::system_clock> _createTime;
-    std::chrono::time_point<std::chrono::system_clock> _startTime;
-    std::chrono::time_point<std::chrono::system_clock> _endTime;
+    std::atomic<std::chrono::time_point<std::chrono::system_clock>> _startTime;
+    std::atomic<std::chrono::time_point<std::chrono::system_clock>> _endTime;
     std::shared_ptr<std::list<std::string>> _arguments;
-    std::shared_ptr<std::list<std::shared_ptr<ffmpegkit::internal::Log>>> _logs;
-    SessionState _state;
-    std::shared_ptr<ffmpegkit::internal::ReturnCode> _returnCode;
-    std::string _failStackTrace;
+    std::list<std::shared_ptr<ffmpegkit::internal::Log>> _logs;
+    mutable std::mutex _logsMutex; // guards _logs
+    std::atomic<SessionState> _state;
+    std::shared_ptr<ffmpegkit::internal::ReturnCode> _returnCode; // accessed only with std::atomic_load and std::atomic_store
+    std::shared_ptr<const std::string> _failStackTrace;           // accessed only with std::atomic_load and std::atomic_store
     LogRedirectionStrategy _logRedirectionStrategy;
 };
 

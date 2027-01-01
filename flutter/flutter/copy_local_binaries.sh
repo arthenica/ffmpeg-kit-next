@@ -12,21 +12,28 @@
 #               -> ios/ffmpeg_kit_next_flutter/Frameworks/
 #   macOS   : prebuilt/bundle-apple-xcframework-macos-*/*.xcframework
 #               -> macos/ffmpeg_kit_next_flutter/Frameworks/
-#   Linux   : prebuilt/bundle-linux/ffmpeg-kit-next/{include,lib}
+#   Linux   : prebuilt/bundle-linux/ffmpeg-kit-next/{include,lib,licenses}
 #               -> linux/Frameworks/ffmpeg-kit-next/
+#   Web     : prebuilt/bundle-web-wasm32/ffmpeg-kit-next/{dist,lib,LICENSE,SOURCE,licenses}
+#               -> web/ffmpeg-kit-next/ (web-only plugin assets; README.md placeholders are kept)
 #
 # Build the binaries first from the repository root, e.g.:
 #   ./nix-android.sh -p <profile>
 #   ./nix-ios.sh     -p <profile>
 #   ./nix-macos.sh   -p <profile>
 #   ./nix-linux.sh   -p <profile>
+#   ./nix-web.sh     -p <profile>
 #
 # Usage:
-#   ./copy_local_binaries.sh [android] [ios] [macos] [linux]
+#   ./copy_local_binaries.sh [android] [ios] [macos] [linux] [windows] [web]
 #
 # With no platform arguments, every platform that has a matching bundle in
 # prebuilt/ is copied. Set FFMPEG_KIT_PREBUILT_DIR to override the location of
 # the prebuilt directory.
+#
+# When several bundles match a platform, e.g. two iOS deployment targets, name
+# one by its folder name in FFMPEG_KIT_ANDROID_BUNDLE, FFMPEG_KIT_IOS_BUNDLE
+# or FFMPEG_KIT_MACOS_BUNDLE; otherwise the script fails without changes.
 
 set -euo pipefail
 
@@ -40,29 +47,39 @@ if [[ ! -d "${prebuilt_dir}" ]]; then
   exit 1
 fi
 
-# Resolve a single bundle directory from a glob pattern. Prints the path on
-# stdout, or returns non-zero if nothing matches.
-resolve_bundle() {
-  local pattern="$1"
-  local matches=()
-  while IFS= read -r -d '' dir; do
-    matches+=("${dir}")
+# Prints the bundle that matches a glob pattern, or nothing when none does. When several match, the user has to name
+# one in the given variable: the script must not pick, for example, an iOS deployment target by itself.
+select_bundle() {
+  local pattern="$1" variable="$2"
+  local name="${!variable:-}"
+  local matches=() match
+  while IFS= read -r -d '' match; do
+    if [[ -z "${name}" || "$(basename "${match}")" == "${name}" ]]; then
+      matches+=("${match}")
+    fi
   done < <(find "${prebuilt_dir}" -maxdepth 1 -type d -name "${pattern}" -print0 | sort -z)
 
   if ((${#matches[@]} == 0)); then
+    if [[ -n "${name}" ]]; then
+      echo "error: ${variable}=${name} names no ${pattern} folder in ${prebuilt_dir}" >&2
+      return 1
+    fi
+    return 0
+  fi
+  if ((${#matches[@]} > 1)); then
+    echo "error: several bundles match ${pattern} in ${prebuilt_dir}:" >&2
+    for match in "${matches[@]}"; do
+      echo "         $(basename "${match}")" >&2
+    done
+    echo "       choose one by its folder name, e.g. ${variable}=$(basename "${matches[0]}")" >&2
     return 1
   fi
-  # bash 3.2 (macOS default) has no negative array subscripts; index explicitly.
-  local last=$((${#matches[@]} - 1))
-  if ((${#matches[@]} > 1)); then
-    echo "warning: multiple bundles match '${pattern}', using $(basename "${matches[$last]}")" >&2
-  fi
-  printf '%s\n' "${matches[$last]}"
+  printf '%s\n' "${matches[0]}"
 }
 
 copy_android() {
-  local bundle dest
-  if ! bundle="$(resolve_bundle 'bundle-android-aar-*')"; then
+  local bundle="${android_bundle}" dest
+  if [[ -z "${bundle}" ]]; then
     echo "skip android: no bundle-android-aar-* found in ${prebuilt_dir}" >&2
     return 0
   fi
@@ -79,9 +96,9 @@ copy_android() {
 }
 
 copy_apple() {
-  local platform="$1" pattern="$2" dest_subdir="$3"
-  local bundle dest
-  if ! bundle="$(resolve_bundle "${pattern}")"; then
+  local platform="$1" pattern="$2" dest_subdir="$3" bundle="$4"
+  local dest
+  if [[ -z "${bundle}" ]]; then
     echo "skip ${platform}: no ${pattern} found in ${prebuilt_dir}" >&2
     return 0
   fi
@@ -112,11 +129,16 @@ copy_linux() {
     echo "error: libffmpegkit.so not found in: ${src}/lib" >&2
     return 1
   fi
+  if [[ ! -d "${src}/licenses" ]]; then
+    echo "error: licence texts not found in: ${src}/licenses" >&2
+    return 1
+  fi
   dest="${plugin_dir}/linux/Frameworks/ffmpeg-kit-next"
   rm -rf "${dest}"
   mkdir -p "${dest}"
   cp -R "${src}/include" "${dest}/include"
   cp -R "${src}/lib" "${dest}/lib"
+  cp -R "${src}/licenses" "${dest}/licenses"
   echo "linux: copied bundle-linux -> linux/Frameworks/ffmpeg-kit-next/"
 }
 
@@ -128,7 +150,8 @@ copy_windows() {
     echo "skip windows: no bundle-windows/ffmpeg-kit-next found in ${prebuilt_dir}" >&2
     return 0
   fi
-  if [[ ! -f "${src}/include/ffmpegkit_c.h" || ! -f "${src}/lib/ffmpegkit.lib" || ! -d "${src}/bin" ]]; then
+  if [[ ! -f "${src}/include/ffmpegkit_c.h" || ! -f "${src}/lib/ffmpegkit.lib" || ! -d "${src}/bin" ||
+        ! -d "${src}/licenses" ]]; then
     echo "error: incomplete Windows bundle: ${src}" >&2
     return 1
   fi
@@ -138,22 +161,68 @@ copy_windows() {
   echo "windows: copied bundle-windows -> windows/Frameworks/ffmpeg-kit-next/"
 }
 
+copy_web() {
+  local src dest folder
+  src="${prebuilt_dir}/bundle-web-wasm32/ffmpeg-kit-next"
+  dest="${plugin_dir}/web/ffmpeg-kit-next"
+  if [[ ! -d "${src}" ]]; then
+    echo "skip web: no bundle-web-wasm32/ffmpeg-kit-next found in ${prebuilt_dir}" >&2
+    return 0
+  fi
+  if [[ ! -f "${src}/dist/index.js" || ! -f "${src}/dist/ffmpegkit.worker.js" || ! -f "${src}/lib/libffmpegkit.wasm" ||
+        ! -f "${src}/LICENSE" || ! -f "${src}/SOURCE" || ! -d "${src}/licenses" ]]; then
+    echo "error: incomplete web bundle: ${src}" >&2
+    return 1
+  fi
+  # Remove the previous copy but keep the placeholders that the asset entries need.
+  for folder in dist/src dist lib licenses; do
+    mkdir -p "${dest}/${folder}"
+    find "${dest}/${folder}" -mindepth 1 -maxdepth 1 ! -name README.md ! -name src -exec rm -rf {} +
+  done
+  rm -f "${dest}/LICENSE" "${dest}/SOURCE"
+  cp -R "${src}/dist/." "${dest}/dist/"
+  cp -R "${src}/lib/." "${dest}/lib/"
+  # The licence texts ship with the binaries (web-only assets, like dist/ and lib/).
+  cp "${src}/LICENSE" "${src}/SOURCE" "${dest}/"
+  cp -R "${src}/licenses/." "${dest}/licenses/"
+  echo "web: copied bundle-web-wasm32 -> web/ffmpeg-kit-next/"
+}
+
 platforms=("$@")
 if ((${#platforms[@]} == 0)); then
-  platforms=(android ios macos linux windows)
+  platforms=(android ios macos linux windows web)
+fi
+
+# Select every bundle before copying, so that a failure leaves the libraries of all platforms unchanged.
+android_bundle=""
+ios_bundle=""
+macos_bundle=""
+selected=1
+for platform in "${platforms[@]}"; do
+  case "${platform}" in
+    android) android_bundle="$(select_bundle 'bundle-android-aar-*' FFMPEG_KIT_ANDROID_BUNDLE)" || selected=0 ;;
+    ios)     ios_bundle="$(select_bundle 'bundle-apple-xcframework-ios-*' FFMPEG_KIT_IOS_BUNDLE)" || selected=0 ;;
+    macos)   macos_bundle="$(select_bundle 'bundle-apple-xcframework-macos-*' FFMPEG_KIT_MACOS_BUNDLE)" || selected=0 ;;
+    linux | windows | web) ;;
+    *)
+      echo "error: unknown platform '${platform}' (expected android, ios, macos, linux, windows or web)" >&2
+      exit 1
+      ;;
+  esac
+done
+if ((selected == 0)); then
+  echo "error: nothing was copied" >&2
+  exit 1
 fi
 
 for platform in "${platforms[@]}"; do
   case "${platform}" in
     android) copy_android ;;
-    ios)     copy_apple ios   'bundle-apple-xcframework-ios-*'   ios ;;
-    macos)   copy_apple macos 'bundle-apple-xcframework-macos-*' macos ;;
+    ios)     copy_apple ios   'bundle-apple-xcframework-ios-*'   ios   "${ios_bundle}" ;;
+    macos)   copy_apple macos 'bundle-apple-xcframework-macos-*' macos "${macos_bundle}" ;;
     linux)   copy_linux ;;
     windows) copy_windows ;;
-    *)
-      echo "error: unknown platform '${platform}' (expected android, ios, macos, linux or windows)" >&2
-      exit 1
-      ;;
+    web)     copy_web ;;
   esac
 done
 

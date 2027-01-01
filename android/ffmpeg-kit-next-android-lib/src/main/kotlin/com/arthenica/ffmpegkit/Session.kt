@@ -227,7 +227,12 @@ interface Session {
     fun isMediaInformation(): Boolean
 
     /**
-     * Cancels running the session.
+     * Cancels the session, whether it is running or still waits on its executor. Has no effect if the
+     * session has ended or has not been submitted yet. An FFmpeg session that waits keeps its place and
+     * ends as cancelled when its turn comes.
+     *
+     * FFprobe and media information sessions react to a cancel only while they wait for stream data. A
+     * cancel covers all pending runs of a session that was submitted more than once.
      */
     fun cancel()
 
